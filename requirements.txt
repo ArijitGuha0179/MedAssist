@@ -1,0 +1,34 @@
+# No GPU? Install CPU-only PyTorch FIRST (~200 MB instead of ~3 GB of CUDA libraries):
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# then: pip install -r requirements.txt
+
+# --- Core LLM / RAG ---
+langchain
+langchain-community
+langchain-core
+langchain-text-splitters
+langgraph
+python-dotenv
+
+# --- LLM provider: Groq (free tier) running Qwen ---
+langchain-groq
+# Embeddings stay local and free on sentence-transformers below.
+
+# --- Vector store + embeddings ---
+chromadb
+langchain-chroma
+sentence-transformers
+langchain-huggingface
+
+# --- Retrieval extras ---
+rank_bm25                 # BM25 for hybrid search (Day 11)
+pypdf                     # PDF loading
+
+# --- Evaluation (Day 29+) ---
+# ragas
+# pytest
+
+# --- App (Day 32+) ---
+# fastapi
+# uvicorn
+# streamlit
