@@ -1,0 +1,131 @@
+============================================================
+Q: What is the problem with duplicate docs in the knowledge base?
+   (e.g. loading HOSPITAL_SPEC.md together with the 17 docs in data/docs/)
+============================================================
+
+A: The code still runs fine. The problem shows up at RETRIEVAL time,
+   because the same facts are stored twice in the vector DB.
+
+Example: the ICU visiting hours appear in both HOSPITAL_SPEC.md and
+visitor_rules.md. For "What are ICU visiting hours?" the top-4 could be:
+  1. visitor_rules.md chunk  (ICU hours)          correct
+  2. HOSPITAL_SPEC.md chunk  (ICU hours again)    duplicate, adds nothing
+  3. HOSPITAL_SPEC.md chunk  (general timings)    summary, no details
+  4. visitor_rules.md chunk  (visitor pass rules)
+
+Three problems:
+1. Wasted top-k slots: duplicates push useful chunks (extra details)
+   below the top-k cutoff, so the LLM never sees them. Precision@k drops.
+2. Messy chunks: the spec is mostly tables. The splitter cuts tables
+   mid-way, so chunks lose their header row and the LLM can't tell
+   what each column means.
+3. Confusing eval: if the eval says the correct source is
+   visitor_rules.md but the spec chunk comes first, hit@k and MRR
+   count it as WRONG, even though the content is right. Citations
+   also point to the wrong file.
+
+Rule: index only what the "hospital publishes" (data/docs/).
+The spec is my build notes, so keep it out of the vector DB.
+Structured tables (doctor schedules) go into SQLite for the tools.
+Fix in ingestion/load.py: load only data/docs/.
+
+============================================================
+Q: What are the parts of a chunk?
+============================================================
+
+A: A chunk is just a LangChain Document (a small piece of a bigger doc).
+   It has 2 parts in Python, and gets 2 more once stored in the vector DB.
+
+1. page_content  -> the actual text of the chunk (what gets embedded
+                    and what the LLM reads).
+2. metadata      -> a dict of extra info ABOUT the chunk, e.g.
+                      source       : file it came from (set by the loader,
+                                     copied to every chunk by the splitter)
+                      start_index  : character position in the original doc
+                                     (only if splitter uses add_start_index=True)
+                      page         : page number (PDF loaders)
+                    Used for citations, filtering (e.g. only dept docs),
+                    and the eval's source_doc check.
+
+After storing in Chroma:
+3. id            -> unique ID of the chunk in the vector DB.
+4. embedding     -> the vector (384 numbers for all-MiniLM-L6-v2) made by
+                    the bi-encoder from page_content. Used for similarity search.
+
+Example:
+  Document(
+      page_content="ICU visiting hours: 12:00-12:30 and 18:00-18:30, one visitor at a time...",
+      metadata={"source": "data/docs/visitor_rules.md", "start_index": 412},
+  )
+
+How chunks are made (splitter settings):
+  chunk_size    -> max length of page_content (in characters by default)
+  chunk_overlap -> characters repeated between neighbouring chunks so a
+                   sentence cut at the border isn't lost
+
+============================================================
+Q: Why are we using shutil in ingestion/embed.py?
+============================================================
+
+A: shutil is Python's built-in module for file/folder operations.
+   shutil.rmtree(CHROMA_DIR, ignore_errors=True) deletes the whole
+   old Chroma folder (chroma_db/) before building the index again.
+
+   Why: Chroma.from_documents(..., persist_directory=CHROMA_DIR) ADDS
+   chunks to whatever is already saved there. Without deleting first,
+   every run of embed.py would add the same chunks again, so the DB
+   fills with duplicates (same problem as the duplicate-docs note:
+   wasted top-k slots, wrong metrics).
+
+   ignore_errors=True -> no crash on the very first run, when the
+   folder doesn't exist yet.
+   Result: every run builds a fresh, clean index from data/docs/.
+
+============================================================
+Q: Why do we call the embedding model from config.py (get_embeddings())?
+============================================================
+
+A: config.py is the ONE place that creates shared models (the LLM and
+   the embedding model). Everything else imports from there.
+
+   Why it matters for embeddings specifically:
+   1. Same model for indexing AND querying. The chunks are embedded
+      in embed.py; later the retriever embeds the user's question.
+      Both MUST use the same model, otherwise the vectors live in
+      different "spaces" and similarity search returns garbage.
+      One shared function guarantees this.
+   2. One-line change. To try a different embedding model, edit
+      EMBEDDING_MODEL in config.py only (then rebuild the index).
+   3. No repeated code: load model name + settings once, reuse everywhere.
+
+   Note: embed.py also has "from langchain_huggingface import
+   HuggingFaceEmbeddings" (line 4) but never uses it, since
+   get_embeddings() already does that. That import can be removed.
+
+============================================================
+Q: Brief description of the embedding model used
+============================================================
+
+A: sentence-transformers/all-MiniLM-L6-v2
+
+   What it is : a small BI-ENCODER (sentence-transformers). It turns
+                a piece of text into ONE vector that captures its meaning.
+   Size       : ~22M parameters, ~90 MB; runs fine on CPU (no GPU needed).
+   Architecture: MiniLM, 6 transformer ENCODER layers (a distilled,
+                smaller BERT-style model). Token vectors are mean-pooled
+                into one sentence vector.
+   Output     : 384-dimensional vector per text (normalized; compare with
+                cosine similarity).
+   Max input  : 256 word-pieces (tokens); longer text is CUT OFF.
+                -> keep chunk_size well under this (~1000 characters is
+                   already around the limit), or the end of a chunk is
+                   ignored when embedding.
+   Trained on : ~1 billion sentence pairs (question-answer, similar
+                sentences) with contrastive learning, so similar meanings
+                get close vectors.
+   Cost       : free, runs locally via langchain-huggingface
+                (HuggingFaceEmbeddings), no API key.
+   Trade-off  : fast and light, but less accurate than bigger models
+                (e.g. bge-base / bge-large). Good enough for MediAssist;
+                a cross-encoder re-ranker can fix precision later.
+

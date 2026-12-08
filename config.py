@@ -30,7 +30,7 @@ def get_embeddings():
     """Return the local embedding model (free)."""
     from langchain_huggingface import HuggingFaceEmbeddings
 
-    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL,model_kwargs={"device": "cpu"},encode_kwargs={"normalize_embeddings": True})
 
 
 if __name__ == "__main__":
