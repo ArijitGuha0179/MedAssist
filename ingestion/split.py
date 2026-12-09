@@ -14,4 +14,4 @@ def split_docs():
 if __name__ == "__main__":
     chunks=split_docs()
     if chunks:
-        print(f"Split into {chunks[0].metadata} chunks")
+        print(f"Split into {len(chunks)} chunks")
