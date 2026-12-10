@@ -5,6 +5,8 @@ from pathlib import Path
 from eval.metrics import (average_precision, hit_at_k, recall_at_k,
                           reciprocal_rank, relevant_flags)
 from retrieval.basic import get_retriever
+from retrieval.query_translation import get_multi_query_retriever,rag_fusion_search
+from langchain_core.runnables import RunnableLambda
 
 QUERIES = Path(__file__).parent / "queries.json"
 
@@ -32,10 +34,20 @@ def evaluate(retriever,queries,k):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--k", type=int, default=4)
-    k = parser.parse_args().k
-
+    parser.add_argument("--retriever", choices=["basic", "multi_query", "rag_fusion"], default="basic")
+    args = parser.parse_args()
+    k = args.k
+    retriever_type = args.retriever
+    
     queries = [q for q in json.loads(QUERIES.read_text()) if q["relevant_files"]]  
-    rows = evaluate(get_retriever(k), queries, k)          # build retriever ONCE
+    if retriever_type == "basic":
+        retriever = get_retriever(k)
+    elif retriever_type == "multi_query":
+        retriever = get_multi_query_retriever(k)
+    else:
+        mq_retriever = get_multi_query_retriever(k)
+        retriever=RunnableLambda(lambda question: rag_fusion_search(question, mq_retriever, k))
+    rows = evaluate(retriever, queries, k)          
 
     n = len(rows)
     avg = lambda key: sum(r[key] for r in rows) / n
