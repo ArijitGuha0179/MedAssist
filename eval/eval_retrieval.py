@@ -5,7 +5,7 @@ from pathlib import Path
 from eval.metrics import (average_precision, hit_at_k, recall_at_k,
                           reciprocal_rank, relevant_flags)
 from retrieval.basic import get_retriever
-from retrieval.query_translation import get_multi_query_retriever,rag_fusion_search
+from retrieval.query_translation import get_multi_query_retriever,rag_fusion_search,answer_with_decomposition,get_hyde_retriever
 from langchain_core.runnables import RunnableLambda
 
 QUERIES = Path(__file__).parent / "queries.json"
@@ -34,7 +34,7 @@ def evaluate(retriever,queries,k):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--k", type=int, default=4)
-    parser.add_argument("--retriever", choices=["basic", "multi_query", "rag_fusion"], default="basic")
+    parser.add_argument("--retriever", choices=["basic", "multi_query", "rag_fusion", "decomposition", "hyde"], default="basic")
     args = parser.parse_args()
     k = args.k
     retriever_type = args.retriever
@@ -44,6 +44,10 @@ def main():
         retriever = get_retriever(k)
     elif retriever_type == "multi_query":
         retriever = get_multi_query_retriever(k)
+    elif retriever_type == "decomposition":
+        retriever = RunnableLambda(lambda q: answer_with_decomposition(q, k))
+    elif retriever_type == "hyde":
+        retriever = get_hyde_retriever(k)
     else:
         mq_retriever = get_multi_query_retriever(k)
         retriever=RunnableLambda(lambda question: rag_fusion_search(question, mq_retriever, k))

@@ -9,6 +9,8 @@
 - [Brief description of LCEL](#q-brief-description-of-lcel-langchain-expression-language)
 - [Why are the retriever and the chain in separate folders?](#q-why-are-the-retriever-and-the-chain-in-separate-folders)
 - [What are hit@k and MRR?](#q-what-are-hitk-and-mrr-retrieval-metrics-day-6)
+- [Why did decomposition and HyDE crash in the eval?](#q-why-did---retriever-decomposition-and---retriever-hyde-crash-in-the-eval)
+- [Retrieval problems faced and how they were solved](#retrieval-problems-faced-and-how-they-were-solved-days-110)
 - [Limitations](#limitations)
 
 ---
@@ -271,6 +273,99 @@ def evaluate(retriever, queries, k=4):
         rrs.append(1 / rank if rank else 0)
     return {"hit@k": sum(hits) / len(hits), "MRR": sum(rrs) / len(rrs)}
 ```
+
+---
+
+## Q: Why did `--retriever decomposition` and `--retriever hyde` crash in the eval?
+*(Both gave `AttributeError: 'function' object has no attribute 'invoke'`)*
+
+**Rule:** `evaluate()` calls `retriever.invoke(question)`. Whatever I pass as `retriever` must be a **Runnable** (an object with `.invoke()`), like a Chroma retriever, a `MultiQueryRetriever` or an LCEL chain. A plain Python function has no `.invoke()`.
+
+**1. Decomposition: passed a plain function**
+```python
+retriever = answer_with_decomposition                                   # ❌ plain function
+retriever = RunnableLambda(lambda q: answer_with_decomposition(q, k))   # ✅ wrapped
+```
+`RunnableLambda` wraps a normal function so it gets `.invoke()`: `.invoke(q)` just calls the function with `q`. Same trick as for RAG Fusion.
+
+**2. HyDE: passed the factory instead of calling it**
+```python
+retriever = get_hyde_retriever        # ❌ the function that BUILDS a retriever
+retriever = get_hyde_retriever(k)     # ✅ call it → returns a chain (prompt | llm | parser | retriever)
+```
+`get_hyde_retriever` is a **factory**: calling it builds and returns the retriever. Without the `()`, I passed the factory itself (a function), which has no `.invoke()`.
+
+**How to tell them apart:**
+
+| I have | Has `.invoke()`? | What to do |
+|---|---|---|
+| A retriever or LCEL chain (`get_retriever(k)`, `get_hyde_retriever(k)`) | ✅ | Pass it directly |
+| A factory (`get_hyde_retriever`, no `()`) | ❌ | Call it: add `(k)` |
+| A plain function taking a question (`rag_fusion_search`, `answer_with_decomposition`) | ❌ | Wrap it: `RunnableLambda(lambda q: f(q, ...))` |
+
+**Takeaway:** a function name without `()` is the function itself, not its result. And anything going into `evaluate()` or an LCEL `|` pipe must be a Runnable.
+
+---
+
+## Retrieval problems faced and how they were solved (Days 1–10)
+
+✅ = solved · ⚠️ = partly solved / worked around · ❌ = still open
+
+### Knowledge base and indexing
+1. ✅ **Duplicate facts in the index.** `HOSPITAL_SPEC.md` was loaded together with the 17 docs, so the same facts appeared twice and wasted top-k slots.
+   **Fix:** index only `data/docs/`; the spec is build notes, not a published document.
+2. ✅ **Every chunk stored twice (150 vectors instead of 75).** `Chroma.from_documents` appends to an existing DB, so each run of `embed.py` added another copy.
+   **Fix:** `shutil.rmtree(CHROMA_DIR)` before every rebuild, so each build starts from an empty index.
+3. ✅ **Index out of date after code changes.** Metadata added in `load.py` did not appear in Chroma because the old index was still on disk.
+   **Fix:** rule: after any change to the docs, `load.py` or `split.py`, rebuild with `python -m ingestion.embed`.
+4. ✅ **Chunks cut in the middle of sections.** The default splitter breaks on blank lines only.
+   **Fix:** `RecursiveCharacterTextSplitter.from_language(Language.MARKDOWN)` splits at headings first (59 instead of 51 chunks start at a heading).
+5. ✅ **Embedding model defined in two places.** Index-time and query-time embeddings could drift apart.
+   **Fix:** a single `get_embeddings()` in `config.py`, used by both `embed.py` and the retriever.
+6. ✅ **Department metadata didn't match the spec** (`Ent`, `Emergency Trauma`, `Gynecology Obstetrics`), so filters would fail.
+   **Fix:** names fixed in `load.py` to match `HOSPITAL_SPEC.md` (`ENT`, `Emergency & Trauma`, `Gynecology & Obstetrics`).
+7. ✅ **Citations showed a long absolute path.**
+   **Fix:** added a `file` metadata field (e.g. `policy_visitors.md`) used for citations and eval.
+8. ✅ **Empty results when run from another folder.** `CHROMA_DIR` is a relative path, so a different working directory opened a new empty DB.
+   **Fix:** always run from the project root with `python -m ...`.
+
+### Evaluation
+9. ✅ **One correct file per question was too strict.** `faq.md` repeats many facts, so correct FAQ chunks were counted as misses.
+   **Fix:** `relevant_files` is a list; a hit counts if any listed file is retrieved.
+10. ✅ **Repeated chunks from the same file inflated scores.**
+    **Fix:** `relevant_flags()` counts a file as relevant only the first time it appears in the ranking.
+11. ⚠️ **Scores are optimistic.** I wrote the questions with the docs open (lexical-overlap bias, CS224N L11), and hit@4 is already 1.000 for every method.
+    **Workaround:** questions written in patient language; compare on MRR / recall / MAP instead of hit@4. More, harder questions are still needed.
+12. ⚠️ **Results change between runs.** LLM rewrites are not fully deterministic even at temperature 0 (Multi-Query recall 0.980 vs 0.967 on two runs; RAG Fusion missed q25 once, not the next time).
+    **Workaround:** treat differences of ~0.01–0.02 as noise; average several runs before drawing conclusions.
+
+### Ranking quality
+13. ⚠️ **`faq.md` dominates the top results.** Short Q&A chunks match patient questions well and push the department/policy docs down (without FAQ labels: hit@4 0.897, MRR 0.687).
+    **Status:** accepted for now (the FAQ answers are correct); hybrid search + re-ranking (Phase 2) should help.
+14. ❌ **Some correct chunks rank low** (q25 "MRI cost" at rank 4; q17 discharge documents got admission chunks first).
+    **Plan:** BM25 hybrid search (exact word "MRI") and cross-encoder re-ranking.
+15. ❌ **Plain top-k retrieval can't prove that something doesn't exist** ("Do you have Oncology?" → "I don't know").
+    **Plan:** overview doc listing all departments, better prompt, SQL tools for list questions.
+
+### Query translation (Days 7–10)
+16. ✅ **`MultiQueryRetriever` dropped the original question** (`include_original=False` by default).
+    **Fix:** `include_original=True`, so the user's own wording is always searched.
+17. ⚠️ **Multi-Query output is not ranked.** It returns a unique union in the order found, so MRR/MAP are not meaningful for it.
+    **Fix:** implemented RAG Fusion (RRF) for a real ranking; for Multi-Query, compare hit/recall.
+18. ✅ **RRF code from the tutorial didn't run** (`langchain.load` no longer exists) **and returned `(doc, score)` tuples.**
+    **Fix:** `from langchain_core.load import dumps, loads`; return only the documents.
+19. ⚠️ **RAG Fusion hurt multi-part questions** (recall 0.700 vs 0.883 baseline). RRF rewards chunks that many rewrites agree on, so the second part of a question gets pushed out.
+    **Fix:** use Decomposition for multi-part questions (recall 0.950); RAG Fusion is not the default.
+20. ✅ **Sub-questions competed for the same top-k slots.**
+    **Fix:** `interleave()` (round-robin) instead of RRF, so every sub-question gets at least one chunk.
+21. ✅ **Step-back prompting was getting complicated for little gain.** Docs are short factual pages, so a "more general" question adds little.
+    **Fix:** dropped step-back and documented why.
+22. ⚠️ **HyDE writes made-up facts** (e.g. prices, although everything is free), which can pull the search towards wrong chunks.
+    **Status:** safe because the fake passage is only used for search; prompt should name the hospital and say services are free.
+23. ✅ **Eval crashed for Decomposition and HyDE** (a plain function has no `.invoke()`; the HyDE factory was passed without calling it).
+    **Fix:** `RunnableLambda(lambda q: ...)` for decomposition; `get_hyde_retriever(k)` for HyDE.
+24. ⚠️ **Query translation is slow.** One extra LLM call per question: 2–3.5 s vs 0.17 s for the baseline.
+    **Status:** use it only where it helps (e.g. Decomposition for multi-part questions, chosen by a router later).
 
 ---
 
