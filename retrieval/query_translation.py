@@ -5,7 +5,6 @@ from langchain_core.prompts import (ChatPromptTemplate, FewShotChatMessagePrompt
 
 from config import get_llm
 from retrieval.basic import get_retriever
-from langchain_core.load import dumps, loads
 from langchain_core.output_parsers import StrOutputParser
 import re
 from rag.chain import  format_docs
@@ -35,28 +34,22 @@ def reciprocal_rank_fusion(results: list[list], k=60):
     """ Reciprocal_rank_fusion that takes multiple lists of ranked documents 
         and an optional parameter k used in the RRF formula """
     
-    # Initialize a dictionary to hold fused scores for each unique document
-    fused_scores = {}
+    # fused_scores: key -> total RRF score; docs_by_key: key -> the Document itself
+    fused_scores, docs_by_key = {}, {}
 
     # Iterate through each list of ranked documents
     for docs in results:
         # Iterate through each document in the list, with its rank (position in the list)
         for rank, doc in enumerate(docs):
-            # Convert the document to a string format to use as a key (assumes documents can be serialized to JSON)
-            doc_str = dumps(doc)
-            # If the document is not yet in the fused_scores dictionary, add it with an initial score of 0
-            if doc_str not in fused_scores:
-                fused_scores[doc_str] = 0
-            # Retrieve the current score of the document, if any
-            previous_score = fused_scores[doc_str]
-            # Update the score of the document using the RRF formula: 1 / (rank + k)
-            fused_scores[doc_str] += 1 / (rank + k)
+            # Key on (source file, text) instead of dumps(doc): Chroma docs carry an id and
+            # BM25 docs don't, so dumps() would treat the same chunk as two different docs
+            key = (doc.metadata.get("source"), doc.page_content)
+            docs_by_key[key] = doc
+            # RRF formula: add 1 / (rank + k) for every list the chunk appears in
+            fused_scores[key] = fused_scores.get(key, 0) + 1 / (rank + k)
 
-    # Sort the documents based on their fused scores in descending order to get the final reranked results
-    reranked_results =[loads(doc) for doc, score in sorted(fused_scores.items(), key=lambda x: x[1], reverse=True)]
-
-    # Return the reranked results as a list of tuples, each containing the document and its fused score
-    return reranked_results
+    # Return the Documents sorted by fused score, highest first
+    return [docs_by_key[key] for key in sorted(fused_scores, key=fused_scores.get, reverse=True)]
 
 def rag_fusion_search(question, mq_retriever, k: int = 4):
     """RAG Fusion: same rewrites as multi-query, but merged with RRF instead of a union."""

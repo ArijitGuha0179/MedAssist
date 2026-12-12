@@ -7,6 +7,8 @@ from eval.metrics import (average_precision, hit_at_k, recall_at_k,
 from retrieval.basic import get_retriever
 from retrieval.query_translation import get_multi_query_retriever,rag_fusion_search,answer_with_decomposition,get_hyde_retriever
 from langchain_core.runnables import RunnableLambda
+from retrieval.rerank import rerank_retriever
+from retrieval.hybrid import get_hybrid_retriever
 
 QUERIES = Path(__file__).parent / "queries.json"
 
@@ -34,7 +36,7 @@ def evaluate(retriever,queries,k):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--k", type=int, default=4)
-    parser.add_argument("--retriever", choices=["basic", "multi_query", "rag_fusion", "decomposition", "hyde"], default="basic")
+    parser.add_argument("--retriever", choices=["basic", "multi_query", "rag_fusion", "decomposition", "hyde", "rerank", "hybrid"], default="basic")
     args = parser.parse_args()
     k = args.k
     retriever_type = args.retriever
@@ -48,6 +50,10 @@ def main():
         retriever = RunnableLambda(lambda q: answer_with_decomposition(q, k))
     elif retriever_type == "hyde":
         retriever = get_hyde_retriever(k)
+    elif retriever_type == "hybrid":
+        retriever = get_hybrid_retriever(k=k, n_queries=10)
+    elif retriever_type == "rerank":
+        retriever = rerank_retriever(k=k)
     else:
         mq_retriever = get_multi_query_retriever(k)
         retriever=RunnableLambda(lambda question: rag_fusion_search(question, mq_retriever, k))

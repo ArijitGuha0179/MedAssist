@@ -10,6 +10,7 @@
 - [Why are the retriever and the chain in separate folders?](#q-why-are-the-retriever-and-the-chain-in-separate-folders)
 - [What are hit@k and MRR?](#q-what-are-hitk-and-mrr-retrieval-metrics-day-6)
 - [Why did decomposition and HyDE crash in the eval?](#q-why-did---retriever-decomposition-and---retriever-hyde-crash-in-the-eval)
+- [Why was RRF not doing any fusion in hybrid search?](#q-why-was-rrf-not-doing-any-fusion-in-hybrid-search-day-11)
 - [Retrieval problems faced and how they were solved](#retrieval-problems-faced-and-how-they-were-solved-days-110)
 - [Limitations](#limitations)
 
@@ -304,6 +305,55 @@ retriever = get_hyde_retriever(k)     # ✅ call it → returns a chain (prompt 
 | A plain function taking a question (`rag_fusion_search`, `answer_with_decomposition`) | ❌ | Wrap it: `RunnableLambda(lambda q: f(q, ...))` |
 
 **Takeaway:** a function name without `()` is the function itself, not its result. And anything going into `evaluate()` or an LCEL `|` pipe must be a Runnable.
+
+---
+
+## Q: Why was RRF not doing any fusion in hybrid search? (Day 11)
+
+**Fusion is supposed to work like this:** if **both** BM25 and dense search find the same chunk, its RRF scores **add up**, so it beats chunks that only one retriever found:
+```
+MRI chunk: BM25 rank 0  → 1/60 = 0.0167
+           dense rank 2 → 1/62 = 0.0161
+           total             = 0.0328   ← should be #1
+```
+
+**What actually happened:** RRF keeps scores in a dictionary, and it used **`dumps(doc)` as the key** to decide "have I seen this chunk already?". `dumps` turns the **whole** `Document` into a string, including its **`id`**.
+
+The same MRI chunk came back from the two retrievers with different ids:
+
+| From | text | id |
+|---|---|---|
+| Chroma | "MRI scan: free…" | `b3b915c4-…` (Chroma assigns one when it stores the chunk) |
+| BM25 | "MRI scan: free…" | `None` (BM25 is built from `split_docs()` chunks, which never got an id) |
+
+The text was the same, but the ids were different, so the two `dumps()` strings were different. The dictionary got **2 separate entries**:
+```
+key_A (Chroma copy) → 0.0161
+key_B (BM25 copy)   → 0.0167
+```
+The scores never added up. The output was just both lists interleaved by rank, with **duplicate chunks**, and agreement counted for nothing. Agreement is the whole point of hybrid search.
+**Proof from the test** on "What does an MRI cost?": 1 chunk with the same text appeared in both lists, and 0 of them shared a `dumps()` key.
+
+**Why RAG Fusion never showed it:** there, **every** list came from Chroma, so the same chunk always had the same `id` and `dumps()` matched. The bug only appears when the lists come from **different retrievers**.
+
+**Fix:** identify a chunk by **what it is** (its file and its text), not by the object's id:
+```python
+def reciprocal_rank_fusion(results, k=60):
+    fused_scores, docs_by_key = {}, {}
+    for docs in results:
+        for rank, doc in enumerate(docs):
+            key = (doc.metadata.get("source"), doc.page_content)   # same chunk → same key
+            docs_by_key[key] = doc                                 # keep one real Document per key
+            fused_scores[key] = fused_scores.get(key, 0) + 1 / (rank + k)
+    return [docs_by_key[key] for key in sorted(fused_scores, key=fused_scores.get, reverse=True)]
+```
+- `source` is part of the key so that two different files with identical text stay separate.
+- A tuple can be a dictionary key because it can't be changed after it's created.
+- `docs_by_key` means you return real Documents, so `dumps`/`loads` aren't needed.
+
+**Related mistake:** don't call `reciprocal_rank_fusion(..., k=4)` to get the top 4. RRF's `k` is the **smoothing constant (60)**. Passing 4 makes the #1 result of either list dominate. Keep 60 and slice afterwards: `reciprocal_rank_fusion([...])[:4]`.
+
+**Takeaway:** RRF assumes it can recognise *the same chunk* across lists. If the key includes anything that differs between retrievers (ids, scores, extra metadata), fusion silently turns into concatenation. Nothing crashes, and only the eval shows it.
 
 ---
 
