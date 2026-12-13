@@ -70,7 +70,7 @@ A: Yes, General Medicine handles diabetes, BP and thyroid care — Dr. Prakash D
 A: Yes, the Orthopedics Department performs knee and hip joint replacement, free of cost.
 
 **Q22. Can I book a consultation with a radiologist?**
-A: No. Radiologists read scans and write reports; they do not run OPD consultations. Your treating doctor will explain your scan results.
+A: Yes. You can book an appointment with a radiologist to discuss your scan: Dr. Farhan Ali (Mon–Fri, 9:00–17:00, Room B-G01) or Dr. Lakshmi Menon (Mon–Sat, 12:00–20:00, Room B-G02). Your treating doctor will still decide your treatment.
 
 **Q23. Where is the ENT department?**
 A: Block C, Floor 2.

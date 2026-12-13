@@ -5,7 +5,7 @@
 **Timings:** All days, 8:00–22:00. Emergency scans are available 24×7.
 
 ## About
-Radiology provides imaging tests ordered by doctors. Radiologists read the scans and prepare reports; they do not hold regular consultation OPDs.
+Radiology provides imaging tests ordered by doctors. Radiologists read the scans and prepare reports. You can also book an appointment with a radiologist to discuss your scan: Dr. Farhan Ali (Mon–Fri, 9:00–17:00, Room B-G01) or Dr. Lakshmi Menon (Mon–Sat, 12:00–20:00, Room B-G02).
 
 ## Services
 | Test | Availability |
