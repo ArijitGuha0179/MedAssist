@@ -53,10 +53,18 @@ Results on the 43 scored questions (38 single-part + 5 multi-part), run 2026-12-
 | Decomposition | 1.000 | 1.000 | **0.950** | **0.878** |
 | HyDE | 1.000 | 1.000 | 0.817 | 0.804 |
 
+## Routing (Day 12), run 2026-12-13
 
+Both routers pick one of 5 routes (`info`, `scheduling`, `services`, `emergency`, `medical_advice`) for each of the 65 questions in `queries.json`, scored against `expected_route`.
+Commands: `python -m eval.eval_router --router semantic` · `--router logical`
 
+| Router | How it decides | Accuracy | Sec / question | Total (65 q) | Cost |
+|---|---|---|---|---|---|
+| Semantic | MiniLM embedding, nearest of 47 hand-written examples (none copied from the eval set) | 45/65 = 0.692 | 0.007 | 0.48 s | free, local |
+| Logical | LLM (`openai/gpt-oss-120b`, Groq) with structured output (`RouteQuery`) | **56/65 = 0.862** | 1.87 | 121.5 s | 1 LLM call / question |
 
-
-
-
-
+Runtime counts only the routing call (not router setup).
+- **Logical router:** run without `--sleep`, so its time may include waits caused by Groq's free-tier rate limit.
+- **Semantic router:** 10/10 emergency and 5/5 medical-advice questions were routed correctly, so its errors are almost all `info` questions (18/35). It matches on topic words rather than on what the patient is asking for: "When can I see my father in the ICU?" went to `services` because of the bed examples, and appointment-policy questions went to `scheduling`.
+- **Logical router:** more accurate, but about 250× slower and it uses free-tier quota on every message.
+- **Trade-off:** the semantic router is good enough for a fast first safety check; the LLM is needed to tell apart questions about the same topic that ask for different things. This is the design used for the Day 26 safety node: semantic check first, then the LLM.
