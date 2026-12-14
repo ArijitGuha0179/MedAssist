@@ -1,0 +1,1 @@
+{"lc": 1, "type": "constructor", "id": ["langchain", "schema", "document", "Document"], "kwargs": {"metadata": {"source": "/home/arijit-guha/Downloads/CME-295-LLM and CS-224n imp concepts/MedAssistant/data/docs/faq.md", "file": "faq.md", "doc_type": "faq"}, "page_content": "**Q9. How far in advance can I book?**\nA: Up to 14 days in advance.", "type": "Document"}}

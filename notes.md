@@ -610,6 +610,38 @@ WHERE d.department = 'Gynecology & Obstetrics' AND dd.weekday = 'Wed';
 - **The same question can pass in one run and fail in the next** (q36), even at temperature 0. One smoke run proves little; the eval on q31–q45 is the real check.
 - Prompt rules are still needed, but they should describe how to use the tools, not list facts about the data.
 
+## Q: Why do we need a metadata filter (self-query by department)? (Day 13–14)
+
+**Short answer:** embeddings find text that *means something similar*; a filter guarantees the text is *from the right place*. Similarity search alone can't enforce hard facts like "this chunk is Cardiology".
+
+**The problem without a filter:** for *"What are the Cardiology OPD timings?"* these chunks are almost identical in embedding space:
+- Cardiology OPD timings ✅
+- Neurology OPD timings ❌
+- Orthopedics OPD timings ❌
+
+They differ by one rare word in an otherwise identical template, so the department name has little weight in the vector. Top-k can return another department's hours, and the LLM answers with the wrong timings, doctor or room. In a hospital this sends a patient to the wrong place.
+
+**What self-query does:** an LLM splits the question into a search text and a filter.
+```
+"Cardiology OPD timings?"
+  → query text: "OPD timings"
+  → filter:     {"department": "Cardiology"}
+```
+The vector DB keeps only the Cardiology chunks first, then ranks them by similarity, so a wrong department can't get in.
+
+**Why it's needed:**
+1. **Exact attributes need exact matching.** Department, doc type and date are facts, not meaning.
+2. **Near-duplicate documents.** Hospital docs reuse the same templates across departments.
+3. **Better use of top-k.** All k slots go to relevant chunks, none to other departments.
+4. **Safety.** A wrong-department answer is harmful, not just weak.
+
+**Trade-off: a wrong filter is worse than no filter.** If the LLM extracts the wrong department, or adds a filter to a general question, the right chunk is removed *before* ranking and can never come back. Untagged docs like `faq.md` (no `department`) disappear under any department filter. So:
+- apply a filter only when the question clearly names a department
+- check the extracted value against the real department list
+- with no clear department, search without a filter
+
+**Takeaway:** use embeddings for meaning and filters for facts. Self-query lets the LLM decide when a fact must be enforced.
+
 ## Retrieval problems faced and how they were solved (Days 1–10)
 
 ✅ = solved · ⚠️ = partly solved / worked around · ❌ = still open
