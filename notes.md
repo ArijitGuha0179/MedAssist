@@ -704,6 +704,32 @@ The vector DB keeps only the Cardiology chunks first, then ranks them by similar
 
 ---
 
+## Problem: `find_doctor` missed phrases and matched parts of words (Day 18)
+
+**What happened:** `find_doctor` looked up the department with `keyword LIKE '%phrase%'`:
+
+| Input | Result | Should be |
+|---|---|---|
+| `knee pain` | no department | Orthopedics |
+| `skin rash` | no department | Dermatology |
+| `ear` | ENT **and Cardiology** | ENT |
+
+**Why:** `LIKE '%phrase%'` asks "is the whole phrase inside the keyword?". That is the wrong way round:
+- The keyword `knee` doesn't contain `knee pain`, so a longer phrase finds nothing. The LLM often passes phrases like this.
+- It matches pieces of words: `ear` is inside `heart`, so it also returned Cardiology.
+
+**Fix (`tools/hospital_tools.py`):** reverse the check, and match whole words only.
+1. Turn the phrase and each keyword into words in the same way: lowercase, split on anything that isn't a letter or digit, and pad with spaces (`"Knee pain"` → `" knee pain "`, `"x-ray"` → `" x ray "`).
+2. Keep a department if one of its keywords appears inside the phrase: `" knee " in " knee pain "`.
+
+The spaces make it whole-word (`" ear "` is not inside `" heart "`). It also works for multi-word keywords (`chest pain`) and hyphenated ones (`x-ray`, `check-up`). Department names still match directly (`Cardiology`, `ENT`).
+
+**After:** `knee pain` → Orthopedics, `skin rash` → Dermatology, `ear` → ENT only, `I need an X ray` → Radiology.
+
+**Lesson:** a tool argument written by the LLM is free text. Normalise it, then match whole words; plain substring `LIKE` gives both misses and false matches.
+
+---
+
 ## Limitations
 
 ### 1. Can't say something does NOT exist (e.g. a missing department) — **To be Fixed**

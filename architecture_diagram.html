@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediAssist architecture</title>
+<style>
+  :root{--bg:#fbfaf7;--ink:#1d1f24;--mut:#5f6670;--lane:#f1efe8;--laneb:#d3d1c7;
+    --bf:#e1f5ee;--bs:#0f6e56;--bt:#085041;--pf:#eeedfe;--ps:#534ab7;--pt:#3c3489;
+    --gf:#ffffff;--gs:#888780;--sf:#faeeda;--ss:#854f0b;--st:#633806;--ar:#5f5e5a}
+  @media (prefers-color-scheme:dark){:root{--bg:#15171b;--ink:#e7e9ee;--mut:#a0a7b3;--lane:#1d2026;--laneb:#2f333b;
+    --bf:#085041;--bs:#5dcaa5;--bt:#e1f5ee;--pf:#3c3489;--ps:#afa9ec;--pt:#eeedfe;
+    --gf:#23272e;--gs:#888780;--sf:#633806;--ss:#ef9f27;--st:#faeeda;--ar:#b4b2a9}}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  main{max-width:1440px;margin:0 auto;padding:18px}
+  h1{font-size:22px;font-weight:600;margin:4px 0 2px} p{margin:0 0 10px;color:var(--mut)}
+  svg{width:100%;height:auto;display:block}
+  svg text{font-family:inherit}
+  .lane{fill:var(--lane);stroke:var(--laneb);stroke-width:1}
+  .lt{fill:var(--mut);font-size:13px;font-weight:600;letter-spacing:.4px}
+  .b{fill:var(--bf);stroke:var(--bs);stroke-width:1.2} .b+text,.bt{fill:var(--bt)}
+  .p{fill:var(--pf);stroke:var(--ps);stroke-width:1.2;stroke-dasharray:5 3}
+  .g{fill:var(--gf);stroke:var(--gs);stroke-width:1.2}
+  .s{fill:var(--sf);stroke:var(--ss);stroke-width:1.2}
+  .cont{fill:none;stroke:var(--gs);stroke-width:1;stroke-dasharray:3 3}
+  .t{font-size:14px;font-weight:600} .x{font-size:12px}
+  .tb{fill:var(--bt)} .tp{fill:var(--pt)} .tg{fill:var(--ink)} .ts{fill:var(--st)} .tm{fill:var(--mut)}
+  .a{stroke:var(--ar);stroke-width:1.5;fill:none;marker-end:url(#ah)}
+  .ad{stroke:var(--ar);stroke-width:1.3;fill:none;stroke-dasharray:5 4;marker-end:url(#ah)}
+</style>
+</head>
+<body>
+<main>
+<h1>MediAssist: whole architecture</h1>
+<p>City Care Government Hospital, Kolkata (fictional data). Solid teal = exists in code (Days 1–15), dashed purple = planned (Days 18–37), amber = data stores. Day numbers follow <code>MediAssist_40_Day_Plan.md</code>.</p>
+<svg viewBox="0 0 1400 1010" role="img" aria-label="MediAssist architecture: offline build, runtime agent pipeline, data stores, evaluation and ops">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--ar)"/></marker></defs>
+
+<!-- ============ LANE A: OFFLINE BUILD ============ -->
+<rect class="lane" x="10" y="10" width="1380" height="190" rx="12"/>
+<text class="lt" x="28" y="36">1 · OFFLINE BUILD (run once, before any question)</text>
+<g><rect class="b" x="600" y="50" width="180" height="56" rx="8"/><text class="t tb" x="690" y="73" text-anchor="middle">Knowledge base</text><text class="x tb" x="690" y="92" text-anchor="middle">17 markdown docs (Days 2–3)</text></g>
+<g><rect class="b" x="830" y="50" width="270" height="56" rx="8"/><text class="t tb" x="965" y="73" text-anchor="middle">Index builders (Days 4, 15)</text><text class="x tb" x="965" y="92" text-anchor="middle">chunks + MiniLM · LLM summaries (v4)</text></g>
+<g><rect class="b" x="600" y="126" width="180" height="56" rx="8"/><text class="t tb" x="690" y="149" text-anchor="middle">Hospital spec</text><text class="x tb" x="690" y="168" text-anchor="middle">HOSPITAL_SPEC.md (Day 1)</text></g>
+<g><rect class="b" x="830" y="126" width="270" height="56" rx="8"/><text class="t tb" x="965" y="149" text-anchor="middle">seed_db.py (Day 13)</text><text class="x tb" x="965" y="168" text-anchor="middle">fictional rows, random.seed(42), rebuilt each run</text></g>
+<line class="a" x1="780" y1="78" x2="826" y2="78"/>
+<line class="a" x1="780" y1="154" x2="826" y2="154"/>
+<path class="a" d="M1100 78 H1255 V276"/>
+<path class="a" d="M1100 154 H1355 V514 H1334"/>
+<text class="x tm" x="40" y="70">The runtime never writes these files.</text>
+<text class="x tm" x="40" y="88">Rebuild them when docs or the spec change:</text>
+<text class="x tm" x="40" y="106">python -m ingestion.embed · build_multi_rep_index()</text>
+<text class="x tm" x="40" y="124">python -m data.seed_db</text>
+
+<!-- ============ LANE B: RUNTIME ============ -->
+<rect class="lane" x="10" y="215" width="1380" height="510" rx="12"/>
+<text class="lt" x="28" y="241">2 · RUNTIME: one patient message (LangGraph, Days 18–28)</text>
+
+<!-- main spine -->
+<g><rect class="g" x="28" y="440" width="120" height="60" rx="8"/><text class="t tg" x="88" y="466" text-anchor="middle">Patient</text><text class="x tm" x="88" y="485" text-anchor="middle">message</text></g>
+<g><rect class="p" x="168" y="440" width="125" height="60" rx="8"/><text class="t tp" x="230" y="465" text-anchor="middle">Streamlit UI</text><text class="x tp" x="230" y="484" text-anchor="middle">Day 33</text></g>
+<g><rect class="p" x="313" y="440" width="125" height="60" rx="8"/><text class="t tp" x="375" y="465" text-anchor="middle">FastAPI</text><text class="x tp" x="375" y="484" text-anchor="middle">/chat · /confirm (32)</text></g>
+<g><rect class="p" x="458" y="440" width="125" height="60" rx="8"/><text class="t tp" x="520" y="460" text-anchor="middle">Safety / triage</text><text class="x tp" x="520" y="477" text-anchor="middle">semantic → LLM</text><text class="x tp" x="520" y="492" text-anchor="middle">entry node (26)</text></g>
+<g><rect class="p" x="603" y="440" width="135" height="60" rx="8"/><text class="t tp" x="670" y="460" text-anchor="middle">Supervisor</text><text class="x tp" x="670" y="477" text-anchor="middle">plans, delegates,</text><text class="x tp" x="670" y="492" text-anchor="middle">loops to FINISH (25)</text></g>
+<line class="a" x1="148" y1="470" x2="166" y2="470"/>
+<line class="a" x1="293" y1="470" x2="311" y2="470"/>
+<line class="a" x1="438" y1="470" x2="456" y2="470"/>
+<line class="a" x1="583" y1="470" x2="601" y2="470"/>
+
+<!-- emergency / medical advice exit -->
+<g><rect class="p" x="440" y="300" width="160" height="66" rx="8"/><text class="t tp" x="520" y="322" text-anchor="middle">Fixed replies</text><text class="x tp" x="520" y="340" text-anchor="middle">emergency: ER + number</text><text class="x tp" x="520" y="356" text-anchor="middle">medical advice: refuse</text></g>
+<line class="a" x1="520" y1="440" x2="520" y2="368"/>
+<text class="x tm" x="528" y="410">unsafe</text>
+
+<!-- memory + answer -->
+<g><rect class="p" x="603" y="575" width="135" height="60" rx="8"/><text class="t tp" x="670" y="598" text-anchor="middle">Memory</text><text class="x tp" x="670" y="616" text-anchor="middle">checkpointer, thread_id (27)</text></g>
+<line class="a" x1="670" y1="502" x2="670" y2="573" style="marker-start:url(#ah)"/>
+<g><rect class="p" x="420" y="575" width="160" height="66" rx="8"/><text class="t tp" x="500" y="597" text-anchor="middle">Final answer</text><text class="x tp" x="500" y="615" text-anchor="middle">sources · agent steps</text><text class="x tp" x="500" y="631" text-anchor="middle">pending_confirmation</text></g>
+<path class="a" d="M640 500 L560 573"/>
+<path class="a" d="M420 608 H230 V502"/>
+<text class="x tm" x="250" y="600">reply shown to patient</text>
+
+<!-- bus from supervisor to specialists -->
+<path class="a" d="M738 470 H760"/>
+<path d="M760 345 V655" style="stroke:var(--ar);stroke-width:1.5;fill:none"/>
+<line class="a" x1="760" y1="345" x2="778" y2="345"/>
+<path class="a" d="M760 462 H1045 V473"/>
+<line class="a" x1="760" y1="540" x2="778" y2="540"/>
+<line class="a" x1="760" y1="655" x2="778" y2="655"/>
+<text class="x tm" x="612" y="700">specialists report back to the supervisor; it loops until FINISH</text>
+
+<!-- INFO AGENT -->
+<rect class="cont" x="780" y="252" width="350" height="195" rx="10"/>
+<text class="t tg" x="795" y="273">Info agent: agentic RAG (Days 19–21)</text>
+<g><rect class="b" x="795" y="288" width="100" height="48" rx="7"/><text class="x tb" x="845" y="308" text-anchor="middle" font-weight="600">Router</text><text class="x tb" x="845" y="325" text-anchor="middle">Day 12</text></g>
+<g><rect class="b" x="910" y="288" width="100" height="48" rx="7"/><text class="x tb" x="960" y="308" text-anchor="middle" font-weight="600">Query transl.</text><text class="x tb" x="960" y="325" text-anchor="middle">Days 7–10</text></g>
+<g><rect class="b" x="1025" y="288" width="100" height="48" rx="7"/><text class="x tb" x="1075" y="308" text-anchor="middle" font-weight="600">Retrieve</text><text class="x tb" x="1075" y="325" text-anchor="middle">v1–v4 (4–15)</text></g>
+<g><rect class="p" x="1025" y="370" width="100" height="48" rx="7"/><text class="x tp" x="1075" y="390" text-anchor="middle" font-weight="600">Grade docs</text><text class="x tp" x="1075" y="407" text-anchor="middle">CRAG (19)</text></g>
+<g><rect class="b" x="910" y="370" width="100" height="48" rx="7"/><text class="x tb" x="960" y="390" text-anchor="middle" font-weight="600">Generate</text><text class="x tb" x="960" y="407" text-anchor="middle">cited, LCEL (5)</text></g>
+<g><rect class="p" x="795" y="370" width="100" height="48" rx="7"/><text class="x tp" x="845" y="390" text-anchor="middle" font-weight="600">Check answer</text><text class="x tp" x="845" y="407" text-anchor="middle">Self-RAG (20)</text></g>
+<line class="a" x1="895" y1="312" x2="908" y2="312"/>
+<line class="a" x1="1010" y1="312" x2="1023" y2="312"/>
+<line class="a" x1="1075" y1="336" x2="1075" y2="368"/>
+<line class="a" x1="1025" y1="394" x2="1012" y2="394"/>
+<line class="a" x1="910" y1="394" x2="897" y2="394"/>
+<text class="x tm" x="795" y="438">↻ poor docs: rewrite + retry · ungrounded: regenerate or hand off</text>
+
+<!-- SCHEDULING -->
+<g><rect class="p" x="780" y="475" width="170" height="125" rx="10"/>
+<text class="t tp" x="865" y="497" text-anchor="middle">Scheduling agent</text>
+<text class="x tp" x="792" y="518">find_doctor, check_slots</text>
+<text class="x tp" x="792" y="535">book_appt, cancel_appt (22)</text>
+<text class="x tp" x="792" y="552">HITL interrupt before</text>
+<text class="x tp" x="792" y="568">any write (23)</text>
+<text class="x tp" x="792" y="588">today: SQL agent (14)</text></g>
+<!-- SERVICES -->
+<g><rect class="b" x="960" y="475" width="170" height="125" rx="10"/>
+<text class="t tb" x="1045" y="497" text-anchor="middle">Services agent</text>
+<text class="x tb" x="972" y="518">beds, medicine stock:</text>
+<text class="x tb" x="972" y="535">SQL agent (Day 14)</text>
+<text class="x tb" x="972" y="552">lab_report_status tool</text>
+<text class="x tb" x="972" y="568">+ services RAG (24)</text>
+<text class="x tb" x="972" y="588">read-only + guard</text></g>
+<!-- HANDOFF -->
+<g><rect class="p" x="780" y="630" width="170" height="52" rx="10"/><text class="t tp" x="865" y="652" text-anchor="middle">Staff handoff</text><text class="x tp" x="865" y="670" text-anchor="middle">complaint → ticket (27)</text></g>
+
+<!-- DATA STORES column -->
+<text class="lt" x="1180" y="273">DATA STORES</text>
+<g><rect class="s" x="1180" y="280" width="150" height="50" rx="8"/><text class="t ts" x="1255" y="301" text-anchor="middle">chroma_db</text><text class="x ts" x="1255" y="319" text-anchor="middle">75 chunks (v1–v3)</text></g>
+<g><rect class="s" x="1180" y="345" width="150" height="56" rx="8"/><text class="t ts" x="1255" y="367" text-anchor="middle">v4 index</text><text class="x ts" x="1255" y="386" text-anchor="middle">summaries + docstore</text></g>
+<g><rect class="s" x="1180" y="487" width="150" height="56" rx="8"/><text class="t ts" x="1255" y="509" text-anchor="middle">hospital.db</text><text class="x ts" x="1255" y="528" text-anchor="middle">SQLite, read-only</text></g>
+<g><rect class="s" x="1180" y="630" width="150" height="52" rx="8" style="stroke-dasharray:5 3"/><text class="t ts" x="1255" y="652" text-anchor="middle">tickets table</text><text class="x ts" x="1255" y="670" text-anchor="middle">planned (27)</text></g>
+<path class="ad" d="M1125 312 H1178" style="marker-start:url(#ah)"/>
+<path class="ad" d="M1127 330 Q1150 360 1178 370" style="marker-start:url(#ah)"/>
+<path class="ad" d="M1130 515 H1178" style="marker-start:url(#ah)"/>
+<path class="ad" d="M865 600 V615 H1215 V545"/>
+<path class="ad" d="M950 656 H1178"/>
+
+<!-- ============ LANE C: EVALUATION + OPS ============ -->
+<rect class="lane" x="10" y="740" width="1380" height="200" rx="12"/>
+<text class="lt" x="28" y="766">3 · EVALUATION AND OPS</text>
+<g><rect class="b" x="40" y="785" width="160" height="60" rx="8"/><text class="t tb" x="120" y="809" text-anchor="middle">Eval set</text><text class="x tb" x="120" y="828" text-anchor="middle">65 questions (Day 6)</text></g>
+<g><rect class="b" x="224" y="785" width="160" height="60" rx="8"/><text class="t tb" x="304" y="809" text-anchor="middle">Retrieval + router</text><text class="x tb" x="304" y="828" text-anchor="middle">hit@k, MRR, MAP, acc.</text></g>
+<g><rect class="p" x="408" y="785" width="160" height="60" rx="8"/><text class="t tp" x="488" y="809" text-anchor="middle">RAGAS</text><text class="x tp" x="488" y="828" text-anchor="middle">faithfulness… (29)</text></g>
+<g><rect class="p" x="592" y="785" width="160" height="60" rx="8"/><text class="t tp" x="672" y="809" text-anchor="middle">Agent eval</text><text class="x tp" x="672" y="828" text-anchor="middle">tools, safety, success (30)</text></g>
+<g><rect class="p" x="776" y="785" width="160" height="60" rx="8"/><text class="t tp" x="856" y="809" text-anchor="middle">Ablation</text><text class="x tp" x="856" y="828" text-anchor="middle">v1 → full agent (31)</text></g>
+<g><rect class="b" x="960" y="785" width="160" height="60" rx="8"/><text class="t tb" x="1040" y="809" text-anchor="middle">RESULTS.md</text><text class="x tb" x="1040" y="828" text-anchor="middle">v1–v4 so far</text></g>
+<line class="a" x1="200" y1="815" x2="222" y2="815"/>
+<line class="a" x1="384" y1="815" x2="406" y2="815"/>
+<line class="a" x1="568" y1="815" x2="590" y2="815"/>
+<line class="a" x1="752" y1="815" x2="774" y2="815"/>
+<line class="a" x1="936" y1="815" x2="958" y2="815"/>
+<g><rect class="p" x="224" y="865" width="220" height="56" rx="8"/><text class="t tp" x="334" y="888" text-anchor="middle">Tracing + robustness</text><text class="x tp" x="334" y="907" text-anchor="middle">LangSmith, retries, timeouts (34)</text></g>
+<g><rect class="p" x="468" y="865" width="220" height="56" rx="8"/><text class="t tp" x="578" y="888" text-anchor="middle">Docker + deploy</text><text class="x tp" x="578" y="907" text-anchor="middle">compose, Render (36–37)</text></g>
+<text class="x tm" x="720" y="890">Every runtime change is measured here before it is kept.</text>
+<text class="x tm" x="720" y="908">LLM: openai/gpt-oss-120b on Groq (free tier) · embeddings: all-MiniLM-L6-v2 (local)</text>
+
+<!-- legend -->
+<rect class="b" x="40" y="960" width="18" height="14" rx="3"/><text class="x tg" x="66" y="972">exists in code</text>
+<rect class="p" x="180" y="960" width="18" height="14" rx="3"/><text class="x tg" x="206" y="972">planned</text>
+<rect class="s" x="290" y="960" width="18" height="14" rx="3"/><text class="x tg" x="316" y="972">data store</text>
+<line class="a" x1="420" y1="967" x2="460" y2="967"/><text class="x tg" x="468" y="972">control flow</text>
+<line class="ad" x1="580" y1="967" x2="620" y2="967"/><text class="x tg" x="628" y="972">reads / writes data</text>
+<text class="x tm" x="40" y="996">Not wired yet: chat.py only calls the RAG chain, so the router does not reach the SQL agent today.</text>
+</svg>
+</main>
+</body>
+</html>

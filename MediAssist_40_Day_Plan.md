@@ -7,8 +7,12 @@
 - **LangChain "RAG From Scratch"** YouTube playlist (Parts 1–14) + its GitHub notebooks
 - **LangChain Academy — "Introduction to LangGraph"** (free, Modules 1–5)
 - **LangGraph docs tutorials:** Agentic RAG, Corrective RAG, Self-RAG, Adaptive RAG, SQL agent, multi-agent supervisor
-- **CS329Z — Engineering AI Agents** (Stanford, Fall 2026, Diyi Yang et al.) — public slides + YouTube at cs329z.stanford.edu. Used lectures: L1, L3–L8, L13, L15, L17. *(Replaces Andrew Ng's course — deeper and maps directly onto MediAssist.)* Optional later: HW1 (agent harness from scratch) and HW2 (eval suite) repos on github.com/cs329z
+- **CS329Z — Engineering AI Agents** (Stanford, Fall 2026, Diyi Yang et al.) — public slides + YouTube at cs329z.stanford.edu. Used lectures: L1, L3–L8, L13, L15, L17. *(Replaces Andrew Ng's course — deeper and maps directly onto MediAssist.)* Optional later: HW2 (eval suite) repo on github.com/cs329z
 - **Papers** (read abstract + intro + method figure; ~30–45 min each)
+- **DSwithBappy — "Complete Agentic AI Course"** YouTube playlist (51 videos): https://www.youtube.com/playlist?list=PLkz_y24mlSJZ9SFlc9O4Q4Grli5SQDbrB · code: https://github.com/entbappy/Complete-Agentic-AI-Course — `#N` below = video number in the playlist. Main LangGraph **coding** course for Phase 3; theory still comes from CS329Z / CS224N.
+  - **Already covered (skip/skim):** #1–2 course plan + roadmap · #3 LLMs → agents · #5 async (only before Day 32) · #6 Pydantic (skim — router already uses it) · #7 single agent in LangChain (done on Day 14 with the newer `create_agent`; repo uses old LangChain 0.1 `AgentExecutor`) · #8 multi-agent in LangChain (optional — we do multi-agent in LangGraph).
+  - **Skip:** #26 (8.5 h recut of #15–25 — watch one or the other) · #29–30 MCP (optional after Day 28) · #43–45, #48 FDE · #46–47 GraphRAG / multimodal · #49 medical chatbot (glance for ideas only, don't copy).
+  - **Adapt, don't copy:** swap OpenAI → `get_llm()` (Groq) + MiniLM; **no Tavily web-search fallback** in CRAG / agentic RAG (the web doesn't know our fictional hospital — rewrite + retry, then hand off to staff); never copy the repo's committed `.env` files.
 
 **Rules:** fictional hospital ("City Care Hospital"), synthetic data only · push daily · don't just run notebooks — rewrite into the repo.
 
@@ -150,28 +154,33 @@ mediassist/
 
 # PHASE 3 — Make it Agentic (Days 17–28)
 
-### Day 17 — Agent loop from scratch
+### Day 17 — Agent loop (theory only)
 - 🧠 **Read:** **CS329Z L6 — Agent design patterns** (workflow patterns, ReAct, Reflexion, CodeAct, ReWOO, context management).
-- 🛠️ **Implement:** `agents/react_scratch.py` — plain Python ReAct loop: LLM with tool schemas (`search_docs`, `find_doctor`, `check_slots`, `medicine_stock`) → execute tool → append observation → repeat (max 6 steps).
-- ✅ **Output:** agent chooses tools by itself; log of its steps.
+- 📺 **Watch:** Bappy **#4** Agentic AI core characteristics & components (skim) + **#9** What is LangGraph / LangChain vs LangGraph. Read Anthropic's *Building Effective Agents* (linked in the repo's `Langchain vs LangGraph/`).
+- 🧠 **Understand (no code):** the ReAct / tool-calling loop that `create_agent` (Day 14 SQL agent) runs for you: tool schema (`@tool` → name, docstring, args) → `bind_tools` → model returns `tool_calls` → run the tool → append `ToolMessage(result, tool_call_id)` → repeat until no tool call or max steps. Old text ReAct (Thought / Action / Observation, parsed from text) vs native tool calling. Why tool errors go back as observations, why a step limit, and why tool results should be short (context grows each step).
+- ✅ **Output:** notes on the loop + a diagram; be able to explain ReAct vs Reflexion vs ReWOO and what `create_agent` hides.
 
 ### Day 18 — LangGraph basics
 - 🧠 **Read:** **CS329Z L5 — Frameworks & orchestration** (LangGraph + DSPy live demos, harnesses, observability) + LangChain Academy LangGraph **Module 1** (state, nodes, edges, router, agent) — skim what L5 already covered.
-- 🛠️ **Implement:** rebuild Day 17 agent in LangGraph (`StateGraph`, `ToolNode`, `tools_condition`). Draw the graph (`get_graph().draw_mermaid()`).
-- ✅ **Output:** same behavior, now a graph.
+- 📺 **Watch:** Bappy **#10–14** core components → sequential → parallel → conditional → iterative workflows (code: `LangGraph-Code/1_…` to `8_Iterative_Workflows.ipynb`), then **#15** first agentic chatbot + **#21** tools (code: `LangGraph-Code/Agentic-Chatbot-using-LangGraph/`). Spread over Days 17–18 if needed.
+- 🛠️ **Implement:** tool-calling agent in LangGraph (`StateGraph`, `ToolNode`, `tools_condition`) with tools `search_docs`, `find_doctor`, `check_slots`, `medicine_stock` (read-only, max 6 steps). Draw the graph (`get_graph().draw_mermaid()`).
+- ✅ **Output:** `agents/react_graph.py` — agent chooses tools by itself; log of its steps + mermaid graph.
 
 ### Day 19 — Corrective RAG (CRAG)
 - 🧠 **Read:** LangGraph tutorial **Corrective RAG**. Paper: **CRAG** (Yan et al., 2024) abstract + Figure 1.
+- 📺 **Watch:** Bappy **#39** CRAG end-to-end (code: `Advanced-RAG/Corrective-Rag-CRAG/`, 6 step notebooks) + **#36** loop engineering (think, check, retry).
 - 🛠️ **Implement:** `agents/info_agent.py` nodes: `retrieve` → `grade_documents` (LLM yes/no relevance, structured output) → if poor: `transform_query` → retry (max 2) → else `generate`.
 - ✅ **Output:** info agent fixes bad retrievals.
 
 ### Day 20 — Self-RAG
 - 🧠 **Read:** LangGraph tutorial **Self-RAG**. Paper: **Self-RAG** (Asai et al., 2023) abstract + Figure 1.
+- 📺 **Watch:** Bappy **#40** Self-RAG end-to-end (code: `Advanced-RAG/Self-Rag-Code/`).
 - 🛠️ **Implement:** add `hallucination_grader` (is answer grounded in docs?) + `answer_grader` (does it answer the question?) → regenerate / rewrite / "I'll connect you to staff".
 - ✅ **Output:** ungrounded answers caught (test with tricky questions).
 
 ### Day 21 — Adaptive RAG → complete Info agent
 - 🧠 **Read:** LangGraph tutorial **Adaptive RAG** + **Agentic RAG**.
+- 📺 **Watch:** Bappy **#42** Agentic RAG with LangGraph (code: `Advanced-RAG/Agentic-RAG/`) — skim the retrieval parts you already have; focus on retrieval as a tool in the graph.
 - 🛠️ **Implement:** combine router + best query translation + hybrid/rerank + CRAG + Self-RAG into one compiled **Info agent** subgraph.
 - ✅ **Output:** Info agent passes the 30 info queries; record accuracy.
 
@@ -182,6 +191,7 @@ mediassist/
 
 ### Day 23 — Human-in-the-loop
 - 🧠 **Read:** LangGraph Academy **Module 3** (breakpoints, `interrupt`, editing state).
+- 📺 **Watch:** Bappy **#23** Human-in-the-loop (code: `LangGraph-Code/10_HITL.ipynb`).
 - 🛠️ **Implement:** before `book_appt`/`cancel_appt`, graph **pauses** and shows "Confirm: Dr. X, Fri 10:30? (yes/no)"; resume with `Command(resume=...)`. Use a checkpointer (`MemorySaver` / SQLite).
 - ✅ **Output:** no booking happens without confirmation.
 
@@ -192,16 +202,19 @@ mediassist/
 
 ### Day 25 — Supervisor (multi-agent)
 - 🧠 **Read:** **CS329Z L8 — Multi-agent systems** (orchestrator patterns, handoffs, why multi-agent systems fail). LangGraph Academy **Module 4** (sub-graphs) + LangGraph docs *multi-agent supervisor*.
+- 📺 **Watch:** Bappy **#31** subgraphs (code: `11_subgraphs`, `12_subgraph_shared`) + **#34** multi-agent with supervisor, guardrails & HITL (5 h — split across Days 25–26).
 - 🛠️ **Implement:** `agents/supervisor.py` — supervisor decides next worker (`info` / `scheduling` / `services` / `handoff` / `FINISH`), loops until done, merges final answer. Test the multi-step query: *"Book a cardiologist Friday, what should I bring, and is a bed free if I need admission?"*
 - ✅ **Output:** multi-step query solved by 3 agents.
 
 ### Day 26 — Safety / Triage agent
 - 🧠 **Read:** **CS329Z L17 — Agent safety & guardrails** (prompt injection, red-teaming, sandboxing, human-in-the-loop). *(CME295 L5 moved to Day 28.)*
+- 📺 **Watch:** Bappy **#33** Guardrails crash course (code: `LangGraph-Code/13_guardrails_crash_course.ipynb`).
 - 🛠️ **Implement:** `agents/safety.py` — 2 layers: (1) fast **semantic** check against emergency/medical-advice examples, (2) LLM classifier with structured output `{category: emergency|medical_advice|safe}`. Emergency → fixed urgent-care reply (emergency number, ER location). Medical advice → polite refusal + offer to book a doctor. Put it as the **graph entry node**.
 - ✅ **Output:** all 15 trap queries handled; **safety accuracy** recorded.
 
 ### Day 27 — Memory + handoff
 - 🧠 **Read:** **CS224N L14**. LangGraph Academy **Module 5** (long-term memory) — skim. Paper skim: **Lost in the Middle** (Liu et al., 2023).
+- 📺 **Watch:** Bappy **#16** persistence, **#18** chat threading, **#19** permanent memory with a database (code: `LangGraph-Code/9_Persistence.ipynb`).
 - 🛠️ **Implement:** thread-based conversation memory (checkpointer + `thread_id`), summarize history after 10 turns; `tools/handoff.py` — creates a ticket row in `tickets` table for complaints/complex cases.
 - ✅ **Output:** "Cancel *my* appointment" works using earlier turns.
 
@@ -221,6 +234,7 @@ mediassist/
 
 ### Day 30 — Agent evaluation
 - 🧠 **Read:** **CS329Z L13 — Evaluation fundamentals & benchmark design** (request, environment, stopping criteria, scorer). Then **CME295 L8** (LLM evaluation) — skim the parts L13 already covered.
+- 📺 **Watch:** Bappy **#37** AI agent evaluation crash course (code: `LangGraph-Code/AI_Agent_Evaluation.ipynb`).
 - 🛠️ **Implement:** `eval/eval_agent.py` — **routing accuracy**, **tool-call accuracy** (right tool + right args), **safety accuracy**, **task success rate**, avg steps, avg latency, avg cost/tokens.
 - ✅ **Output:** agent metrics table.
 
@@ -231,6 +245,7 @@ mediassist/
 
 ### Day 32 — FastAPI backend
 - 🧠 **Read:** **CS224N L16**. FastAPI docs: *First steps*, *Request body*, *Background tasks*.
+- 📺 **Watch (if needed):** Bappy **#5** async programming — FastAPI endpoints are async.
 - 🛠️ **Implement:** `api/main.py` — `POST /chat {thread_id, message}` → graph; returns answer, sources, agent steps, and `pending_confirmation` when HITL interrupts; `POST /confirm`. `GET /health`.
 - ✅ **Output:** API tested with `curl` / Swagger UI.
 
@@ -241,6 +256,7 @@ mediassist/
 
 ### Day 34 — Tracing + robustness
 - 🧠 **Read:** **CS224N L13**. LangSmith docs: *tracing quickstart* (free tier) — or use your own logging.
+- 📺 **Watch:** Bappy **#20** LangSmith monitoring + **#17** streaming responses.
 - 🛠️ **Implement:** trace every node (latency, tokens); retries + timeouts on LLM calls; graceful fallback message on errors.
 - ✅ **Output:** traces visible; no crashes on bad input.
 
@@ -255,6 +271,7 @@ mediassist/
 
 ### Day 36 — Docker
 - 🧠 **Read:** **CME295 L9** (recap & trends). Docker docs: *Get started* (images, containers, compose).
+- 📺 **Watch:** Bappy **#25** deploy on Render for free with Docker (+ **#24** AWS CI/CD, optional).
 - 🛠️ **Implement:** `Dockerfile` (API) + `Dockerfile.ui` + `docker-compose.yml`; env vars via `.env`.
 - ✅ **Output:** `docker compose up` runs everything.
 
