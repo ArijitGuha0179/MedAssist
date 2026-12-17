@@ -57,7 +57,9 @@ def find_doctor(department_or_symptom: str, weekday: str = "") -> str:
     depts |= {r[0] for r in _query(
         "SELECT DISTINCT department FROM doctors WHERE department LIKE ?", (f"%{word}%",))}
     if not depts:
-        return f"No department found for '{word}'."
+        # tools/hospital_tools.py, line 60
+        all_depts = ", ".join(r[0] for r in _query("SELECT DISTINCT department FROM doctors ORDER BY 1"))
+        return f"The hospital has no '{word}' department. Departments: {all_depts}."
 
     marks = ",".join("?" * len(depts))
     rows = _query(

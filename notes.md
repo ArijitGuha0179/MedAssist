@@ -730,6 +730,294 @@ The spaces make it whole-word (`" ear "` is not inside `" heart "`). It also wor
 
 ---
 
+## Q: Why use `@lru_cache` to load the retriever and re-ranker? (Day 18)
+
+`functools.lru_cache` **remembers what a function returned**. The next call with the same arguments returns the saved result without running the body.
+
+```python
+@lru_cache(maxsize=1)
+def _retriever():
+    from retrieval.basic import get_retriever
+    return get_retriever(k=4)          # loads MiniLM + opens Chroma (a few seconds)
+```
+
+- **First call:** the body runs and the retriever is built and saved.
+- **Every later call:** the saved retriever is returned instantly. MiniLM is loaded **once per program run**, not once per `search_docs` call.
+
+| Without the cache | With the cache |
+|---|---|
+| question 1 → load MiniLM (3 s) → search | question 1 → load MiniLM (3 s) → search |
+| question 2 → load MiniLM (3 s) → search | question 2 → search (ms) |
+| question 3 → load MiniLM (3 s) → search | question 3 → search (ms) |
+
+**Why not a global `RETRIEVER = get_retriever()`?** That loads when the file is **imported**, even if `search_docs` is never called (e.g. testing only `medicine_stock`). `lru_cache` loads **lazily**, on first use.
+
+**Name:** *cache* = results saved, keyed by the arguments; *LRU* (least recently used) = when full, the oldest-used result is removed; `maxsize=1` = keep one (the function has no arguments, so there is only one result anyway).
+
+**Caveats:**
+- The cache lives in memory: empty again after a restart.
+- Arguments must be hashable (str, int, tuple; not list/dict).
+- If the data changes while running (e.g. `chroma_db` rebuilt), the cached object is stale: call `_retriever.cache_clear()` or restart.
+
+**Use it for:** every heavy object that never changes during a run: the retriever, the cross-encoder, the BM25 index.
+
+**Takeaway:** load expensive models once, lazily; `lru_cache` is the one-line way to do it.
+
+---
+
+## Q: How does CRAG's retrieval evaluator work, and how will MediAssist do it? (Day 19)
+
+**Paper:** *Corrective Retrieval Augmented Generation* (Yan et al., 2024, arXiv 2401.15884), Sections 4.2–4.5 and Appendix B.3.
+
+### CRAG architecture (the paper)
+
+```
+question → retrieve → retrieval evaluator scores each (question, doc)
+                         │
+     ┌───────────────────┼─────────────────────────┐
+  ✅ Correct          ❓ Ambiguous              ❌ Incorrect
+  ≥1 doc > upper     everything else          all docs < lower
+     │                   │                         │
+  refine docs       refined docs + web        discard docs → web search
+     └───────────────────┴─────────────────────────┘
+                         ↓
+                      generate
+```
+
+**1. Retrieval evaluator**
+- A **fine-tuned T5-large** (0.77B), not an LLM prompt.
+- Trained on about 14k PopQA pairs: **positive (+1)** = question + gold Wikipedia passage; **negative (−1)** = question + a retrieved passage that looks similar but isn't relevant (hard negatives).
+- Input: question + **one** doc; output: a score from **−1 to +1** per doc.
+
+**2. Three actions, from two thresholds** (tuned per dataset, e.g. PopQA upper 0.59, lower −0.99)
+- **Correct:** at least one doc above the upper threshold → keep and refine.
+- **Incorrect:** all docs below the lower threshold → throw away, use web search.
+- **Ambiguous:** everything else → use both. Exists because the evaluator can be wrong; removing any action lowered accuracy (Table 2).
+
+**3. Knowledge refinement (decompose → filter → recompose)**
+- Split each doc into "strips" of 1–few sentences.
+- Score each strip with the same evaluator; keep the top 5, drop strips below −0.5.
+- Join the kept strips in their original order.
+
+**4. Web search** (Incorrect / Ambiguous): GPT-3.5 rewrites the question into ≤3 keywords → Google Search, top 5, Wikipedia preferred → paragraphs scored and filtered by the evaluator.
+
+**Key result (Table 4), accuracy judging retrieval relevance on PopQA:** fine-tuned T5 **84.3%** vs ChatGPT zero-shot 58.0%, CoT 62.4%, few-shot 64.7%. A small trained model beat prompted ChatGPT by about 20 points.
+
+### MediAssist CRAG architecture (ours)
+
+```
+question → hybrid retrieve (BM25 + MiniLM, RRF) → top-k chunks
+                         │
+        cross-encoder scores each (question, chunk)   ← already computed by the re-ranker
+                 p = tanh(logit / 2)   (−1 … +1)
+                         │
+     ┌───────────────────┼──────────────────────────┐
+  ✅ p ≥ 0.5         🤔 −0.95 ≤ p < 0.5          🗑 p < −0.95
+  keep               LLM grader (gpt-oss-120b)    drop (clear junk,
+  (no LLM call)      ONE batched call,            no LLM call)
+     │               returns relevant_ids
+     │                   │ keep the "yes" chunks
+     └─────────┬─────────┘
+               ▼
+        any chunk kept?
+        ├── yes → generate (cited answer)
+        └── no  → transform_query (rewrite) → retrieve again   (max 2 retries)
+                     └── still nothing → "I couldn't find that, I'll connect you to staff"
+```
+
+| | Paper (CRAG) | MediAssist |
+|---|---|---|
+| Evaluator | fine-tuned T5-large (0.77B), trained on 14k pairs | cross-encoder MiniLM-L6 (22M), already in the pipeline + LLM grader for the middle |
+| Score | −1 … +1 per doc | raw logit → `tanh(logit/2)`, −1 … +1 per chunk |
+| Decision level | whole retrieval (Correct / Ambiguous / Incorrect) | **each chunk** (keep / LLM grader / drop), then "any kept?" |
+| Uncertain case | Ambiguous → internal docs + web | middle band → LLM grader decides per chunk |
+| Nothing relevant | Incorrect → web search | rewrite query + retry (max 2) → hand off to staff |
+| Web search | Google, Wikipedia preferred | **none**: answer only from hospital documents |
+| Refinement | split docs into strips, filter strips | none yet (chunks are already ~500 chars); optional later |
+| Thresholds | tuned per dataset (e.g. 0.59 / −0.99) | `keep` 0.5, `floor` −0.95: defaults, to be tuned on ~30 labelled pairs |
+| Extra LLM calls | query rewrite only | 0 for clear questions, 1 batched call when borderline, +1 per rewrite |
+
+In LangGraph (Day 19): `retrieve` → `grade_documents` (the cascade above) → conditional edge: `generate` or `transform_query` → back to `retrieve`.
+
+### Why a prompted LLM grader is weaker
+
+- **Not trained to discriminate:** it never learned the line between "similar topic" and "actually answers it" (hard negatives). It tends to say "yes" to on-topic chunks.
+- **A label, not a score:** yes/no gives no ranking, no thresholds, no confidence (fixable with the logprob of "yes", if the API returns logprobs).
+- **Biases:** lenient, sensitive to the prompt wording, inconsistent across runs.
+- **Where it wins:** needs no training data, can reason about details, can explain itself.
+
+### The cross-encoder re-ranker as the evaluator
+
+The Day 15 re-ranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) is a **discriminative relevance scorer**, close to CRAG's T5:
+
+1. Join the pair: `[CLS] question [SEP] chunk [SEP]`.
+2. 6 layers of self-attention over the whole sequence: question tokens attend directly to chunk tokens.
+3. Take the final `[CLS]` vector (384 numbers) → linear layer → **one logit**.
+4. Scores are **raw logits** (`Identity` activation), roughly −11…+11, not 0–1.
+
+Measured on our model for "What are the ICU visiting hours?":
+
+| Chunk | Logit | tanh(logit/2) |
+|---|---|---|
+| ICU: visiting 12:00–12:30… | +7.88 | +0.999 |
+| General wards: visiting 11:00–13:00… (hard negative) | −0.96 | −0.45 |
+| Cardiology OPD runs Mon–Sat… | −10.58 | −1.000 |
+
+**Cost:** cross-attention is expensive per pair (no precomputed vectors, one pass per chunk), which is why it runs only on the top-k. But with 22M parameters on about 10 chunks, it is milliseconds on CPU, $0, and **we already compute it in hybrid + re-rank**. An LLM grader adds Groq calls on top.
+
+### Decisions we made
+
+- **❌ Rank-based buckets** (top-k = Correct, k..2k = Ambiguous, beyond = Incorrect): rank is **relative**. There is always a top-k, even when every chunk is irrelevant (e.g. "private cabin cost?" in a free hospital), so it would always say Correct. CRAG needs an **absolute** judgement → use scores.
+- **❌ Min-max scaling per query:** the best chunk always becomes +1, which is the same flaw as ranks.
+- **✅ Fixed squashing:** `tanh(logit/2)` (= 2·sigmoid − 1), range −1…+1, same meaning for every query. It changes no decision (`tanh(s/2) > 0.5 ⇔ s > 1.10`); it just makes thresholds readable.
+- **✅ Two-stage cascade, per chunk:** cheap cross-encoder first, LLM only for the uncertain chunks; no "Incorrect" bucket, so a relevant chunk the cross-encoder under-scores still gets a second chance (recall first).
+
+| tanh(logit/2) | Raw logit | Chunk goes to |
+|---|---|---|
+| ≥ 0.5 | ≥ +1.1 | ✅ keep (no LLM call) |
+| −0.95 … 0.5 | ≈ −3.7 … +1.1 | 🤔 LLM grader (**one batched call** for all such chunks) |
+| < −0.95 | < −3.7 | 🗑 drop: clear junk, saves LLM calls |
+
+- **Then:** at least one chunk kept → generate; none kept → rewrite the query and retry (max 2) → "I couldn't find that, I'll connect you to staff".
+- **No web search** (unlike the paper): a hospital assistant answers only from its own documents.
+- **Grader prompt says "same topic is not enough"** to counter LLM leniency.
+
+| Case | LLM grader calls |
+|---|---|
+| Clear question (most) | 0 |
+| Borderline | 1 (batched) |
+| Unanswerable | 0–1 |
+
+### To do before trusting it
+
+- Label about 30 (question, chunk) pairs from the eval set, including hard negatives and unanswerable questions.
+- Tune `keep` (0.5) and `floor` (−0.95) on them: count relevant chunks below the floor (should be ≈0).
+- For a hospital, a wrong "keep" (confident answer from a bad chunk) is worse than an extra LLM call → if unsure, raise `keep`.
+- Compare accuracy: cross-encoder with thresholds vs LLM grader (our own small version of CRAG's Table 4).
+
+**Takeaway:** use a discriminative scorer (the cross-encoder) with **absolute** thresholds for the confident cases, and spend LLM calls only on the uncertain middle.
+
+---
+
+## Q: Why does the CRAG grader use `gpt-oss-20b` instead of `gpt-oss-120b`? (Day 19)
+
+**Problem that triggered it:** running `agents/info_agent.py` crashed with
+`groq.RateLimitError: 429 … openai/gpt-oss-120b … requests per minute (RPM): Limit 10, Used 10`.
+`grader.batch(...)` sends **one request per chunk, all at once** (4 per question), on top of the rewrite and generate calls, so 2–3 test questions used up the free tier's **10 requests/minute** for the 120b model.
+
+**Why a smaller model for grading:**
+
+1. **Separate quota.** Groq rate limits are **per model**. Grading and rewriting on `gpt-oss-20b` no longer eat into the 120b model's 10 RPM, which is kept for generating answers.
+2. **The task is easy.** Grading is a yes/no classification ("does this chunk help answer the question?") and rewriting is a short paraphrase. Neither needs a 120B model's knowledge or reasoning; the answer itself does.
+3. **Faster and lighter.** The grader runs on every borderline question, possibly several times (retries). A smaller model means less waiting in the loop.
+4. **Same family.** gpt-oss-20b is the small sibling of our main model: same chat format, reliable tool calling / structured output (`with_structured_output(Grade)` works).
+
+**Why not `llama-3.1-8b-instant` (the first choice)?** Groq returned `404 model_not_found`: it is no longer offered to our account. Models available (Dec 2026): `gpt-oss-120b`, `gpt-oss-20b`, `gpt-oss-safeguard-20b`, `qwen/qwen3.8-27b`, plus non-chat models (Whisper, Prompt Guard, Orpheus). gpt-oss-20b was the closest small, general chat model.
+
+**Who uses which model:**
+
+| Job | Model | Why |
+|---|---|---|
+| Generate the answer | `gpt-oss-120b` (`get_llm()`) | quality matters: patients read this |
+| Grade chunks (CRAG) | `gpt-oss-20b` (`get_small_llm()`) | yes/no, many calls, own quota |
+| Rewrite the query | `gpt-oss-20b` (`get_small_llm()`) | short paraphrase |
+
+**How it's wired:** `config.py` has `SMALL_LLM_MODEL` (default `openai/gpt-oss-20b`, override in `.env`), `get_llm(model=...)`, and `get_small_llm()`. Swapping the grader model is a `.env` change, no code change.
+
+**Smoke test (3 calls):** ICU visiting-hours chunk → `yes` ✅; Cardiology OPD chunk for the same ICU question → `no` ✅; "timing for the heart people?" → "What are the cardiology appointment times?" ✅.
+
+**Caveats / to do:**
+- Two correct grades are not an accuracy measurement. Check the 20b grader on the ~30 labelled (question, chunk) pairs (with hard negatives) before trusting it; a smaller model may be more lenient.
+- A smaller model also means a separate quota, not an unlimited one: still switch the grader to **one batched call per question** and set `max_retries` so a 429 waits instead of crashing.
+- In the cascade, the grader only sees the uncertain middle band; clear cases are decided by the cross-encoder for free.
+
+**Takeaway:** match the model to the job. Use the big model where the user sees the output, and a small model for internal yes/no checks that run often.
+
+---
+
+## What was built for CRAG, and the first results (Day 19)
+
+**File:** `agents/info_agent.py` (graph drawing in `agents/info_agent.mmd`).
+
+### The graph as built
+
+```
+START → retrieve (hybrid, top 20) → rerank (cross-encoder, keep top 4 + their scores)
+                                        │
+                     best score > 0.5 ? ├── yes → generate → END        (no grader call)
+                                        └── no  → grade_documents (gpt-oss-20b, ONE call)
+                                                     │
+                              any chunk kept?  ├── yes → generate (only the kept chunks) → END
+                                               └── no  → retries < 2 ? ├── yes → transform_query → retrieve
+                                                                       └── no  → fallback → END
+```
+
+| Node | Does | LLM? |
+|---|---|---|
+| `retrieve` | hybrid search (BM25 + MiniLM, RRF) with the **current** query | no |
+| `rerank` | cross-encoder scores vs the **original** question, keeps the top 4 | no |
+| `grade_documents` | one structured call returns `relevant_ids` for all 4 chunks | 20b |
+| `transform_query` | rewrites the question in hospital words; `retries + 1` | 20b |
+| `generate` | Day 5 RAG prompt, cited answer, against the original question | 120b |
+| `fallback` | fixed "call the enquiry desk at 033-4000-1000" | no |
+
+### How it differs from the design above (and why)
+
+| Planned (section above) | Built | Why |
+|---|---|---|
+| `tanh(logit/2)` | raw logit, threshold **0.5** | tanh never changes a decision; raw scores are easier to read in logs |
+| decide **per chunk**, keep / grade / drop | decide on the **best** score of the top 4 | answer chunks often score below 0 (median −3.0), so per-chunk keeping threw away chunks with part of the answer |
+| `floor` −0.95: drop junk without the LLM | **no floor**; everything below 0.5 goes to the grader | 4 answerable eval questions had their best answer chunk at −7.6 … −9.5, below the unanswerable q29 (−6.3); a floor would have refused them |
+| grader on 120b, `batch` of 4 calls | **one call** for all 4 chunks, on 20b | 4 calls per question hit the 10 RPM limit; one listwise call is cheaper and faster |
+| grader "yes" → rewrite, "no" → fallback (first sketch) | "yes" → generate, "no" → rewrite (max 2) → fallback | a confirmed chunk must be used, and a missed search deserves a retry |
+
+**Threshold evidence** (hybrid top 20 → cross-encoder top 4, the 35 info questions; "answer chunk" = from a file listed as relevant):
+
+| Raw score | Answer chunks | Off-topic chunks |
+|---|---|---|
+| median | −3.0 | −5.2 |
+| highest | 7.6 | 0.54 |
+| above 0.55 | 28 / 107 | **1 / 25** |
+
+So 0.5 is a safe "confident" cut: almost nothing off-topic passes it. It sends 19 of 33 answerable questions straight to generate.
+
+### First run (5 questions)
+
+| Question | Path | Result |
+|---|---|---|
+| Admission documents | rerank 8.30 → generate | ✅ all 5 documents + the 24-hour rule |
+| "When can I see my father in the ICU?" | rerank −2.06 → grader 2/4 → generate | ✅ 12:00–12:30, 18:00–18:30, one visitor |
+| "timing for the heart people?" | rerank −2.39 → grader 1/4 → generate | ✅ Cardiology OPD Mon–Sat 9:00–17:00 |
+| q29 oncology department? | grader 0/4 → rewrite ×2 → fallback | ⚠️ safe, but the expected answer lists the 10 departments |
+| q30 gym / swimming pool? | grader 0/4 → rewrite ×2 → fallback | ✅ matches the expected "I don't know + enquiry number" |
+
+**What worked:**
+- **The grader filtered chunks.** For conversational questions the cross-encoder scored low (≈ −2), and the grader kept only the 1–2 useful chunks, so generate never saw the off-topic ones.
+- **No invented answers.** For q29 and q30 every chunk was rejected 3 times, and the agent refused instead of answering from a loosely related chunk. This fixes the "pretends to know" half of Limitation #1.
+- **Conversational wording confuses the cross-encoder** (trained on MS MARCO web queries), which is exactly why the grader stage exists.
+
+**What didn't (yet):**
+- **q29 can't be fully answered by RAG.** No document lists all 10 departments (one file per department, no overview), so no retriever can return "we don't have Oncology; we have these 10". The list is in `hospital.db` (`SELECT DISTINCT department FROM doctors`). Fix: router / supervisor sends "do you have X department?" to the database (Days 21 and 25), or add `hospital_overview.md`.
+- **No rewrite rescued a question in this run.** Both times a rewrite ran, the question ended in the fallback anyway. If the Day 21 eval shows rewrites rarely help, set `MAX_RETRIES = 1` (saves 2 small-LLM calls per unanswerable question).
+
+### Cost per question
+
+| Path | LLM calls |
+|---|---|
+| Confident (best > 0.5) | 1 (generate, 120b) |
+| Borderline, grader finds chunks | 2 (grader 20b + generate 120b) |
+| Unanswerable | 5 (3 grader + 2 rewrite, all 20b), no 120b call |
+
+### To do
+
+- Day 21: run the 30 info questions; record accuracy, **grader-skip rate** and how often a rewrite helps in `RESULTS.md`.
+- Still open from above: label ~30 (question, chunk) pairs and measure the 20b grader's accuracy.
+- `rerank` assumes at least one chunk (`ranked[0]`); harmless with hybrid search, which always returns chunks.
+
+**Takeaway:** a cheap scorer with one absolute threshold handles the confident cases for free; the LLM grader handles the rest, and the fallback is only reached after the grader has rejected every chunk 3 times.
+
+---
+
 ## Limitations
 
 ### 1. Can't say something does NOT exist (e.g. a missing department) — **To be Fixed**
