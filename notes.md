@@ -1018,9 +1018,51 @@ So 0.5 is a safe "confident" cut: almost nothing off-topic passes it. It sends 1
 
 ---
 
+## Why Self-RAG was tried and then removed (Day 20)
+
+**What was tried.** LangGraph-style Self-RAG on top of the Day 19 CRAG graph: after `generate`, a `check_answer` node (one `gpt-oss-20b` call, an **LLM-as-a-judge**) returned
+- `unsupported`: claims in the answer that the documents don't state (faithfulness), and
+- `answers_question`: does the answer give what was asked (answer relevance).
+
+Unsupported → regenerate once with the rejected claims as feedback → still unsupported → fixed "call 033-4000-1000" handoff. Grounded but not useful → rewrite and retry (shared `retries`) → fallback.
+
+**Not the paper's Self-RAG.** In Asai et al. (2023) the critic is only used in training: it labels data, and the generator is fine-tuned to emit reflection tokens (`Retrieve`, `IsRel`, `IsSup`, `IsUse`) itself, so no judge is called at inference. We can't fine-tune `gpt-oss-120b` through Groq, so the LangGraph version is just an extra prompted judge call at inference.
+
+### What the test showed
+
+The 3 "tricky" questions (the "before" answer is the first generation, which the Day 19 graph would have returned):
+
+| Question | Day 19 answer | `check_answer` | Result |
+|---|---|---|---|
+| How much does an MRI scan cost? | free if prescribed by a City Care doctor (faq.md) ✅ | flagged the hospital's **name** | false alarm; regenerated, same answer |
+| Can I visit my father in the ICU at 3 pm? | No: 12:00–12:30 and 18:00–18:30 only ✅ | flagged **"3 pm isn't allowed"** (a direct conclusion from the hours) | false alarm; same claim passed on the 2nd try |
+| What is the name of the ICU doctor? | CRAG grader 0/4 ×3 → fallback ✅ | never reached | no change |
+
+Two deliberately invented answers given straight to the checker: "MRI costs ₹2,500" and "the ICU has a 15:00–15:30 slot". **Both were caught.**
+
+### Why it was not useful here
+
+1. **Nothing to catch.** With CRAG in front (only relevant chunks reach `generate`) and the strict "answer only from the context, else say I don't know" prompt, the 120b didn't hallucinate on any test question. The checker only adds value when the generator invents something on top of good documents.
+2. **False alarms on correct answers.** It flagged facts from the system prompt (the hospital's name) and conclusions that follow directly from the documents. It was also inconsistent (the same sentence passed the second time). A weaker 20b judging a stronger 120b is the problem the CRAG paper's Table 4 warns about.
+3. **Cost with no gain.** +1 20b call on every answer, and +1 120b + 1 20b on every false alarm: 2 of the 2 questions that reached `generate` paid that.
+4. **Unanswerable questions were already handled.** CRAG's grader + fallback refuses before generation, so the answer check never saw them.
+
+**Decision:** removed; `agents/info_agent.py` is back to the Day 19 CRAG graph.
+
+### If it comes back later
+
+- The evidence is small (3 questions), and the checker *did* catch every invented claim. Revisit if the Day 21 eval on 30 questions shows real hallucinations from `generate`.
+- First fix the two causes of false alarms in the prompt: put the system-prompt facts (the hospital's name) on the allowed list, and say that conclusions that follow directly from the documents count as supported.
+- Measure on labelled (answer, documents) pairs before trusting it: false-alarm rate on correct answers and catch rate on invented ones.
+- Cheaper options: check only borderline answers (the grader path, not the score > 0.5 fast path), or run the same check offline as a faithfulness metric in the eval (RAGAS-style) instead of on every live request.
+
+**Takeaway:** a guardrail has to catch more errors than it creates. Here the generator was already grounded, so the judge mostly created false alarms; measure the base model's hallucination rate before paying for a checker.
+
+---
+
 ## Limitations
 
-### 1. Can't say something does NOT exist (e.g. a missing department) — **To be Fixed**
+### 1. Can't say something does NOT exist (e.g. a missing department) — **✅ Fixed for departments (Day 19)**
 
 **Problem:** for *"Do you have an Oncology department?"* the v1 chain answers **"I don't know"**. That's safe (it doesn't invent a department), but a real help desk would say *"No, we don't have Oncology. Our departments are Cardiology, Orthopedics, …"*
 
@@ -1045,6 +1087,43 @@ So 0.5 is a safe "confident" cut: almost nothing off-topic passes it. It sends 1
 6. **Eval (Day 6):** add "Oncology department?"-style questions to the eval set as **"should say not available"** cases.
 
 **Takeaway:** plain RAG is good at *"what does the doc say about X?"* but weak at *"does X exist?"* and *"list all X"*. That's why the later phases add grading, retries and tools.
+
+**✅ How it was fixed (Day 19, CRAG info agent + tools)**
+
+*Why the CRAG retry loop alone couldn't fix it:* the grader and rewriter look for **chunks about X**. No chunk says "we have no oncology", so every retry fails the same way. The run showed exactly this: rerank best −6.32 → grader 0/4 → rewrite ("What oncology services…") → −10.25 → 0/4 → rewrite ("cancer care services…") → −6.32 → 0/4 → fallback. Proving absence needs the **complete list** of what exists, and that list is already exact in `hospital.db`.
+
+*Fix = give the agent closed-world facts from the database:*
+
+1. **Department list read from the DB once** (`agents/info_agent.py`):
+   ```python
+   @lru_cache(maxsize=1)
+   def _departments() -> str:
+       with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as c:
+           return ", ".join(r[0] for r in c.execute("SELECT DISTINCT department FROM doctors ORDER BY 1"))
+
+   HOSPITAL_FACTS = ("Complete list of City Care departments (there are no others): {departments}. "
+                     "If the patient asks about a department or specialty that is not in this list, "
+                     "say clearly that the hospital does not have it, and list the departments it does have.")
+   ```
+2. **Fallback answers from that list instead of a fixed string:** `fallback` is now an LLM chain (`gpt-oss-20b`) with `HOSPITAL_FACTS` in its system prompt, plus: "If the question is not about departments, say you couldn't find it … 033-4000-1000. Never give medical advice."
+3. **Tool layer (ReAct agent):** `find_doctor("oncology")` now returns *"The hospital has no 'oncology' department. Departments: Cardiology, Dermatology, …"* instead of just "No department found", so the LLM can answer properly.
+
+*Why this design:* the list comes from the **database** (a new department = re-seed, no prompt edit); it is short (~30 tokens) and the same on every call (KV-cache friendly); and it splits the jobs cleanly: "does X exist?" → complete data, "what does the doc say about X?" → RAG.
+
+*Result (Day 19 run):*
+
+| Question | Path | Answer |
+|---|---|---|
+| q29 "Do you have a cancer (oncology) department?" | 2 rewrites → `fallback` | ✅ "City Care does not have an oncology (cancer) department" + all 10 departments |
+| q30 "Is there a gym or swimming pool?" | 2 rewrites → `fallback` | ✅ "couldn't find … call 033-4000-1000" (department rule correctly not applied) |
+
+*Still open:*
+- `HOSPITAL_FACTS` is only in `fallback`, not `generate`: "Do you have cardiology **and** oncology?" reaches `generate` through the cardiology chunk and may not say "no oncology". Add it to the generate prompt too.
+- Unanswerable questions waste 6 LLM calls (3 grades + 2 rewrites + fallback) although the scores (−6.32, −8.55) predicted failure from the start. A **floor** (skip grading/retries below logit −3.7) would cut this; the rescued questions in the same run scored −2.06 and −2.39, safely above it.
+- Watch for over-triggering: "Do you have a heart department?" must map heart → Cardiology, not say "no". If it fails, add "map body parts and plain words to departments before saying one doesn't exist".
+- Only departments are covered. Other "does X exist?" questions (services, facilities like a gym) still fall back to "couldn't find", which is safe but not a definite "no".
+
+**Takeaway:** retries and grading fix *retrieval misses*; they can't prove *absence*. For "does X exist?", give the model the complete list from structured data.
 
 ### 2. Anyone who knows an OPD number can see that patient's lab report status (Day 14) — **Known gap, not fixed**
 

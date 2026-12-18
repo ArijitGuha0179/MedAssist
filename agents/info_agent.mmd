@@ -5,20 +5,27 @@ config:
 ---
 graph TD;
 	__start__([<p>__start__</p>]):::first
+	plan(plan)
 	retrieve(retrieve)
+	retrieve_multi(retrieve_multi)
 	rerank(rerank)
 	grade_documents(grade_documents)
 	transform_query(transform_query)
 	generate(generate)
 	fallback(fallback)
 	__end__([<p>__end__</p>]):::last
-	__start__ --> retrieve;
+	__start__ --> plan;
 	grade_documents -.-> fallback;
 	grade_documents -.-> generate;
 	grade_documents -.-> transform_query;
+	plan -.-> fallback;
+	plan -.-> retrieve;
+	plan -.-> retrieve_multi;
 	rerank -.-> generate;
 	rerank -.-> grade_documents;
 	retrieve --> rerank;
+	retrieve_multi -.-> generate;
+	retrieve_multi -.-> grade_documents;
 	transform_query --> retrieve;
 	fallback --> __end__;
 	generate --> __end__;

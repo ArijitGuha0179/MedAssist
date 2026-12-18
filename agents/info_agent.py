@@ -19,6 +19,16 @@ class CragState(TypedDict):
     scores: list[float]      # cross-encoder scores of `documents`, best first
     answer: str
     retries: int
+    route: str               #  "single" | "multi" | "departments"
+    sub_questions: list[str] # multi only: the parts, each searched separately
+    confidence: float        # best rerank score (multi: the weakest part's best); route_after_rerank uses it
+
+class InfoInput(TypedDict):    # what the supervisor  passes in
+    question: str
+
+class InfoOutput(TypedDict):   # what it gets back; documents, scores and retries stay inside the subgraph
+    answer: str
+    route: str
 # lru_cache is used to avoid reloading the retriever and cross-encoder models on every call, which can be expensive.
 @lru_cache(maxsize=1)
 def _retriever():
@@ -50,8 +60,50 @@ def rerank(state):
     ranked = sorted(zip(scores, docs), key=lambda p: p[0], reverse=True)[:KEEP]
     print(f"  rerank: best={ranked[0][0]:.2f}")
     return {"documents": [d for _, d in ranked],
-            "scores": [float(s) for s, _ in ranked]}   # float(): the scores come back as numpy numbers
+            "scores": [float(s) for s, _ in ranked],    # float(): the scores come back as numpy numbers
+            "confidence": float(ranked[0][0])}
+## Planner to decide how to answer the question: single, multi or departments. Multi questions are split into 2-3 sub-questions, each answerable on its own. The planner uses a small LLM to decide the route and generate sub-questions if needed. 
+class Plan(BaseModel):
+    """How to answer a hospital information question."""
+    route: Literal["single", "multi", "departments"] = Field(description="the answering strategy")
+    sub_questions: list[str] = Field(default_factory=list,
+                                     description="only for multi: 2-3 self-contained sub-questions")
 
+PLAN_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", "Decide how to answer a patient's question about City Care Government Hospital.\n"
+               "- departments: asks whether the hospital has a department or specialty, or for the list of departments.\n"
+               "- multi: asks two or more SEPARATE things (e.g. 'cardiology timings, and is parking free?'). "
+               "Split it into 2-3 sub-questions, each answerable on its own.\n"
+               "- single: everything else, including long questions that ask one thing."),
+    ("human", "{question}"),
+])
+planner = PLAN_PROMPT | get_small_llm().with_structured_output(Plan)
+
+def plan(state):
+    q = state["question"]
+    p = planner.invoke({"question": q})
+    subs = p.sub_questions[:3] if p.route == "multi" and len(p.sub_questions) > 1 else []
+    route = "departments" if p.route == "departments" else ("multi" if subs else "single")
+    print(f"  plan: {route} {subs}")
+    return {"route": route, "sub_questions": subs, "original_question": q, "retries": 0}
+
+def route_after_plan(state) -> Literal["retrieve", "retrieve_multi", "fallback"]:
+    return {"single": "retrieve", "multi": "retrieve_multi", "departments": "fallback"}[state["route"]]
+
+KEEP_PER_PART = 2       # 3 parts × 2 = at most 6 chunks for the generator
+
+def retrieve_multi(state):
+    docs, bests, seen = [], [], set()
+    for sq in state["sub_questions"]:
+        cands = _retriever().invoke(sq)
+        scores = _cross_encoder().score([(sq, d.page_content) for d in cands])
+        ranked = sorted(zip(scores, cands), key=lambda p: p[0], reverse=True)[:KEEP_PER_PART]
+        bests.append(float(ranked[0][0]))
+        for _, d in ranked:
+            if d.page_content not in seen:          # two parts can retrieve the same chunk
+                seen.add(d.page_content); docs.append(d)
+    print(f"  multi: best per part = {[round(b, 2) for b in bests]}")
+    return {"documents": docs, "confidence": min(bests)}   # the weakest part decides
 
 ## LLM Grader
 
@@ -109,8 +161,8 @@ def fallback(state):
     return {"answer": fallback_chain.invoke({"departments": _departments(),
                                              "question": state["original_question"]})}
 # Route b/w generate and LLM grader based on cross-encoder scores and number of relevant documents found. If the reranker finds a document with a score above the threshold, we go straight to generating an answer. If not, we check if the grader found any relevant documents. If it did, we generate an answer. If not, we rewrite the query and try again, up to MAX_RETRIES times. After that, we fallback to a default message.
-def route_after_rerank(state) -> Literal["generate", "grade_documents"]:
-    return "generate" if state["scores"] and state["scores"][0] > THRESHOLD else "grade_documents"
+def route_after_rerank(state) -> Literal["generate", "grade_documents"]:   # used after rerank AND retrieve_multi
+    return "generate" if state["confidence"] > THRESHOLD else "grade_documents"
 # route after grading b/w generate, transform_query and fallback. If the grader found at least one relevant document, we generate an answer. If not, we check if we have retries left. If we do, we rewrite the query and try again. If not, we fallback to a default message.
 def route_after_grade(state) -> Literal["generate", "transform_query", "fallback"]:
     if state["documents"]:
@@ -118,12 +170,14 @@ def route_after_grade(state) -> Literal["generate", "transform_query", "fallback
     return "transform_query" if state["retries"] < MAX_RETRIES else "fallback"
 # building the langGraph
 def build_info_agent():
-    g = StateGraph(CragState)
-    for node in (retrieve, rerank, grade_documents, transform_query, generate, fallback):
+    g = StateGraph(CragState, input_schema=InfoInput, output_schema=InfoOutput)
+    for node in (plan, retrieve, retrieve_multi, rerank, grade_documents, transform_query, generate, fallback):
         g.add_node(node.__name__, node)
-    g.add_edge(START, "retrieve")
+    g.add_edge(START, "plan")
+    g.add_conditional_edges("plan", route_after_plan)       # Day 21: single / multi / departments
     g.add_edge("retrieve", "rerank")
     g.add_conditional_edges("rerank", route_after_rerank)
+    g.add_conditional_edges("retrieve_multi", route_after_rerank)
     g.add_conditional_edges("grade_documents", route_after_grade)
     g.add_edge("transform_query", "retrieve")      # the retry loop
     g.add_edge("generate", END)
@@ -132,8 +186,7 @@ def build_info_agent():
 
 def run(agent, q: str) -> str:
     path, answer = [], ""
-    for update in agent.stream({"question": q, "original_question": q, "retries": 0},
-                               stream_mode="updates"):
+    for update in agent.stream({"question": q}, stream_mode="updates"):   # plan fills in the rest
         for node, out in update.items():
             path.append(node)
             answer = out.get("answer", answer)
@@ -143,9 +196,10 @@ def run(agent, q: str) -> str:
 if __name__ == "__main__":
     agent = build_info_agent()
     open("agents/info_agent.mmd", "w").write(agent.get_graph().draw_mermaid())
-    for q in ["What documents do I need for admission?",            # skips the grader
+    for q in ["What documents do I need for admission?",            # single, skips the grader
               "When can I see my father in the ICU?",                # grader, then generate
               "timing for the heart people?",                        # maybe a rewrite
-              "Do you have a cancer (oncology) department?",         # q29
-              "Is there a gym or swimming pool in the hospital?"]:   # q30: fallback
+              "Do you have a cancer (oncology) department?",         # q29: departments → fallback
+              "Is there a gym or swimming pool in the hospital?",    # q30: fallback
+              "What are the cardiology OPD timings, and is parking free?"]:   # q61: multi
         print("Q:", q, "\nA:", run(agent, q), "\n")
